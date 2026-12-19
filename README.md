@@ -97,7 +97,7 @@ The script requires Inno Setup 7 and finds `ISCC.exe` automatically in common in
 
 ### Build in GitHub Actions
 
-`.github/workflows/build.yml` builds `OpencodeUnlimited-Multi.exe` on `windows-latest` for pushes, pull requests, and manual runs. Download the built executable from the workflow run's **Artifacts**.
+A ready-to-use workflow template is included at `docs/github-actions-build.yml`. Copy it to `.github/workflows/build.yml` in a fork to build `OpencodeUnlimited-Multi.exe` on `windows-latest` for pushes, pull requests, and manual runs. Download the built executable from the workflow run's **Artifacts**.
 
 ### Run the built executable
 
@@ -138,6 +138,8 @@ OpenCode applies free-tier limits against your outbound IP identity and Cloudfla
 | Custom proxy pool | Proxy public IP | Round-robin to the next proxy node | Instant |
 
 ### Routing overview
+
+App Only (Isolated) uses WARP's local SOCKS5 proxy (`127.0.0.1:40000` in WARP proxy mode with MASQUE). It does not install WARP TUN default routes, so games and other apps keep using the normal network path.
 
 ```text
 [ OpenCode Desktop / CLI ]

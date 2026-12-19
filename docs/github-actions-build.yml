@@ -1,0 +1,48 @@
+name: Build Windows executable
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Build OpencodeUnlimited-Multi.exe
+        shell: pwsh
+        run: ./build_multi_exe.ps1
+
+      - name: Run offline unit tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Smoke test bundled CLI
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\OpencodeUnlimited-Multi.exe" -ArgumentList "--lane", "--help" -PassThru -Wait
+          if ($p.ExitCode -ne 0) {
+            throw "Bundled executable smoke test failed with exit code $($p.ExitCode)"
+          }
+
+      - name: Upload executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpencodeUnlimited-Multi-windows-x64
+          path: OpencodeUnlimited-Multi.exe
+          if-no-files-found: error

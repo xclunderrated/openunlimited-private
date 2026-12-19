@@ -1382,9 +1382,8 @@ class AvatarControlApi:
                     except Exception:
                         pass
                     run_warp(["tunnel", "endpoint", "reset"], warp_bin=wb)
-                    run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=wb)
                     run_warp(["tunnel", "rotate-keys"], warp_bin=wb)
-                    warp_apply_scope(wb, scope, force_mode=True, set_protocol=False)
+                    warp_apply_scope(wb, scope, force_mode=True, set_protocol=True)
                     run_warp(["connect"], warp_bin=wb)
 
                     for _ in range(6):
@@ -1396,7 +1395,7 @@ class AvatarControlApi:
                     # Phase 2: full re-registration with retry/backoff handling
                     ok_reg, reg_msg = warp_reregister(wb, max_attempts=3)
                     if ok_reg:
-                        warp_apply_scope(wb, scope, force_mode=True, set_protocol=False)
+                        warp_apply_scope(wb, scope, force_mode=True, set_protocol=True)
                         run_warp(["connect"], warp_bin=wb)
 
                     for _ in range(8):

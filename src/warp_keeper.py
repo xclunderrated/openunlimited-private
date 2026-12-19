@@ -181,13 +181,12 @@ def _repair_scope(warp_bin: str, scope: str) -> bool:
         append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by reconnect ✓")
         return True
 
-    # 2. Reset endpoint, force WireGuard, rotate keys; no registration churn yet.
+    # 2. Reset endpoint, rotate keys, enforce the scope's protocol/mode; no registration churn yet.
     append_log(KEEPER_LOG_FILE, f"WARP ({scope}) still down — resetting endpoint & rotating keys")
     run_warp(["disconnect"], warp_bin=warp_bin, timeout=10.0)
     run_warp(["tunnel", "endpoint", "reset"], warp_bin=warp_bin, timeout=10.0)
-    run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=warp_bin, timeout=10.0)
     run_warp(["tunnel", "rotate-keys"], warp_bin=warp_bin, timeout=12.0)
-    warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
+    warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=True)
     run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
     if _wait_ready(warp_bin, scope, 9.0):
         append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by key rotation ✓")
@@ -198,7 +197,7 @@ def _repair_scope(warp_bin: str, scope: str) -> bool:
     append_log(KEEPER_LOG_FILE, f"WARP ({scope}) still down — re-registering")
     ok, msg = warp_reregister(warp_bin, max_attempts=2)
     if ok:
-        warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
+        warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=True)
         run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
         if _wait_ready(warp_bin, scope, 10.0):
             append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by re-registration ✓")
@@ -212,7 +211,7 @@ def _repair_scope(warp_bin: str, scope: str) -> bool:
             heal_ok, heal_msg = auto_heal_warp_endpoint(timeout=1.0)
             append_log(KEEPER_LOG_FILE, f"WARP endpoint auto-heal: {heal_msg}")
             if heal_ok:
-                warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
+                warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=True)
                 run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
                 if _wait_ready(warp_bin, scope, 6.0):
                     append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by endpoint heal ✓")

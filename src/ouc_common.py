@@ -300,6 +300,20 @@ def run_warp(
     return 1, last_out
 
 
+def warp_tunnel_protocol(warp_bin: str | None = None) -> str:
+    """Return the current WARP tunnel protocol ('masque' or 'wireguard'), or ''."""
+    rc, out = run_warp(["-j", "settings", "list"], warp_bin=warp_bin, timeout=6.0)
+    if rc == 0 and out.startswith("{"):
+        try:
+            data = json.loads(out)
+            proto = data.get("settings", {}).get("warp_tunnel_protocol")
+            if isinstance(proto, str):
+                return proto.strip().lower()
+        except Exception:
+            pass
+    return ""
+
+
 def warp_mode(warp_bin: str | None = None) -> str:
     """Return current WARP operation_mode from settings JSON (e.g. 'warp')."""
     rc, out = run_warp(["-j", "settings", "list"], warp_bin=warp_bin, timeout=6.0)
@@ -398,17 +412,43 @@ def warp_apply_scope(
     force_mode: bool = False,
     set_protocol: bool = True,
 ) -> None:
-    """Configure WARP protocol and operation mode for the requested scope."""
-    if set_protocol:
-        run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=warp_bin)
+    """Configure WARP protocol and operation mode for the requested scope.
+
+    Cloudflare's proxy mode (App-Only / isolated) only supports the MASQUE
+    protocol; forcing WireGuard while entering proxy mode makes WARP fail with
+    "Proxy mode only supports MASQUE". Full TUN scope uses WireGuard.
+    """
+    desired_proto = "masque" if scope == "isolated" else "wireguard"
+    need_protocol = set_protocol or warp_tunnel_protocol(warp_bin) != desired_proto
     cur_mode = "" if force_mode else warp_mode(warp_bin).lower()
     if scope == "isolated":
-        run_warp(["proxy", "port", "40000"], warp_bin=warp_bin)
-        if force_mode or "proxy" not in cur_mode:
-            run_warp(["mode", "proxy"], warp_bin=warp_bin)
+        need_mode = force_mode or "proxy" not in cur_mode
+        want_mode = "proxy"
     else:
-        if force_mode or "warp" not in cur_mode:
-            run_warp(["mode", "warp"], warp_bin=warp_bin)
+        need_mode = force_mode or "warp" not in cur_mode
+        want_mode = "warp"
+
+    # Cloudflare WARP only applies protocol/mode changes reliably while
+    # disconnected. Temporarily disconnect an active tunnel and restore it so
+    # switching scopes never leaves WARP offline or in a mismatched mode.
+    was_connected = False
+    if need_protocol or need_mode:
+        try:
+            was_connected = bool(warp_status(warp_bin)[0])
+        except Exception:
+            was_connected = False
+        if was_connected:
+            run_warp(["disconnect"], warp_bin=warp_bin, timeout=10.0)
+
+    if need_protocol:
+        proto_arg = "MASQUE" if scope == "isolated" else "WireGuard"
+        run_warp(["tunnel", "protocol", "set", proto_arg], warp_bin=warp_bin)
+    if scope == "isolated":
+        run_warp(["proxy", "port", "40000"], warp_bin=warp_bin)
+    if need_mode:
+        run_warp(["mode", want_mode], warp_bin=warp_bin)
+    if was_connected:
+        run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
 
 
 def _warp_registration_present(warp_bin: str) -> bool:
