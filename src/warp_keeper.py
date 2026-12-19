@@ -31,6 +31,7 @@ from ouc_common import (
     write_json_atomic,
 )
 from ouc_firewall import install_killswitch, is_killswitch_installed
+from warp_installer import ensure_warp_client
 from zen_proxy import start_proxy_server
 
 TICK_SECONDS = 45
@@ -310,6 +311,13 @@ def main() -> int:
         startup_mode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
     except Exception:
         pass
+    if startup_mode in ("warp", "clean") and not warp_bin:
+        ok, detail = ensure_warp_client(force=False)
+        warp_bin = find_warp_cli()
+        append_log(
+            KEEPER_LOG_FILE,
+            f"WARP auto-install on keeper startup: {'installed: ' + str(warp_bin) if ok else detail}",
+        )
     if warp_bin and startup_mode in ("warp", "clean"):
         _ensure_warp_service()
         for _ in range(4):
@@ -320,6 +328,7 @@ def main() -> int:
 
     # Bring WARP up immediately on the first loop iteration (no initial delay).
     first_tick = True
+    last_auto_install_check = time.time()
     while True:
         try:
             mode = "warp"
@@ -330,6 +339,22 @@ def main() -> int:
                 pass
 
             if mode in ("warp", "clean"):
+                if not warp_bin:
+                    warp_bin = find_warp_cli()
+                if (
+                    not warp_bin
+                    and not is_keeper_paused()
+                    and (time.time() - last_auto_install_check) >= 300.0
+                ):
+                    # Covers a WARP client installed/uninstalled after startup;
+                    # ensure_warp_client applies its own failure cooldown.
+                    last_auto_install_check = time.time()
+                    ok, detail = ensure_warp_client(force=False)
+                    if ok:
+                        warp_bin = find_warp_cli()
+                        append_log(KEEPER_LOG_FILE, f"WARP auto-installed: {warp_bin}")
+                    elif "cooldown" not in detail and "paused for" not in detail:
+                        append_log(KEEPER_LOG_FILE, f"WARP auto-install: {detail}")
                 if warp_bin and not is_keeper_paused():
                     ensure_connected(warp_bin, force=first_tick)
                     if is_admin() and (

@@ -43,6 +43,7 @@ from ouc_common import (
     SERVICE_PROXY_PORT,
     TASK_GUARD,
     TASK_KEEPER,
+    append_log,
     ensure_dirs,
     fetch_opencode_aaaa_pool,
     find_opencode_cli,
@@ -67,11 +68,13 @@ from ouc_common import (
     write_json_atomic,
 )
 from ouc_firewall import install_killswitch, is_killswitch_installed, remove_killswitch
+from warp_installer import ensure_warp_client, get_warp_install_status
 
 WINDOW_TITLE = "Opencode Unlimited v2.4.0 — Made by cluWu"
 DETACHED_PROCESS = 0x00000008
 _WORKER_FILES = (
     "ouc_common.py",
+    "warp_installer.py",
     "ouc_firewall.py",
     "zen_proxy.py",
     "zen_lane.py",
@@ -92,6 +95,33 @@ _SERVICE_ENV_KEYS = (
     "NO_PROXY",
     "no_proxy",
 )
+
+
+def _warp_install_busy(detail: str) -> bool:
+    return "already in progress" in (detail or "").lower()
+
+
+def _warp_install_busy_message() -> str:
+    return (
+        "Cloudflare WARP installation is already in progress. Approve the Windows UAC prompt "
+        "if shown; the app will connect automatically when it finishes."
+    )
+
+
+def _ensure_warp_client_available(force: bool = False) -> tuple[str | None, str]:
+    """Return (warp-cli path, detail), auto-installing WARP when it is missing."""
+    warp = find_warp_cli()
+    if warp:
+        return warp, warp
+    try:
+        ok, detail = ensure_warp_client(force=force)
+    except Exception as exc:
+        ok, detail = False, str(exc)
+    warp = find_warp_cli()
+    if ok and warp:
+        _clear_probe_cache()
+        return warp, detail
+    return None, detail
 
 
 def _opencode_desktop_running() -> bool:
@@ -401,8 +431,19 @@ class AvatarControlApi:
             if emode not in ("warp", "clean"):
                 return
             wb = find_warp_cli()
+            install_detail = ""
             if not wb:
-                return
+                # First launch on a clean PC: download and install the official
+                # Cloudflare WARP client automatically, then continue healing.
+                wb, install_detail = _ensure_warp_client_available(force=False)
+                _clear_probe_cache()
+                self._refresh_egress_async(force=True)
+                if not wb:
+                    append_log(
+                        KEEPER_LOG_FILE,
+                        f"automatic Cloudflare WARP install not completed: {install_detail}",
+                    )
+                    return
             try:
                 conn, _warp_mode, raw = warp_status(wb)
                 ready = bool(warp_scope_ready(wb, scope, check_socks=True))
@@ -650,6 +691,7 @@ class AvatarControlApi:
         log_size = OPENCODE_LOG_FILE.stat().st_size if OPENCODE_LOG_FILE.is_file() else 0
 
         return {
+            "warp_auto_install": get_warp_install_status(),
             "warp": {
                 "installed": bool(warp_bin),
                 "bin": warp_bin or "",
@@ -791,12 +833,22 @@ class AvatarControlApi:
                 "ready": True,
                 "message": f"WARP scope saved as: {label} (applies whenever WARP mode is active).",
             }
-        warp = find_warp_cli()
+        warp, install_detail = _ensure_warp_client_available(force=True)
         if not warp:
+            if _warp_install_busy(install_detail):
+                return {
+                    "ok": True,
+                    "scope": clean_scope,
+                    "ready": False,
+                    "message": f"WARP scope saved as {label}. {_warp_install_busy_message()}",
+                }
             return {
                 "ok": False,
                 "scope": clean_scope,
-                "message": f"WARP scope saved as {label}, but warp-cli.exe was not found.",
+                "message": (
+                    f"WARP scope saved as {label}, but automatic Cloudflare WARP installation failed: "
+                    f"{install_detail}"
+                ),
             }
         ready = False
         try:
@@ -854,16 +906,21 @@ class AvatarControlApi:
                 self._refresh_egress_async(force=True)
         elif clean_mode in ("warp", "clean"):
             wb = find_warp_cli()
-            if wb:
-                def _heal_warp() -> None:
-                    try:
+
+            def _heal_warp() -> None:
+                nonlocal wb
+                try:
+                    if not wb:
+                        wb, _detail = _ensure_warp_client_available(force=True)
+                    if wb:
                         from warp_keeper import ensure_connected
                         ensure_connected(wb, force=True)
-                        _clear_probe_cache()
-                        self._refresh_egress_async(force=True)
-                    except Exception:
-                        pass
-                threading.Thread(target=_heal_warp, daemon=True).start()
+                except Exception:
+                    pass
+                _clear_probe_cache()
+                self._refresh_egress_async(force=True)
+
+            threading.Thread(target=_heal_warp, daemon=True).start()
             self._refresh_egress_async(force=True)
         else:
             self._refresh_egress_async(force=True)
@@ -918,9 +975,17 @@ class AvatarControlApi:
         return {"ok": True, "endpoints": res}
 
     def warp_connect(self) -> dict:
-        warp = find_warp_cli()
+        warp, detail = _ensure_warp_client_available(force=True)
         if not warp:
-            return {"ok": False, "message": "warp-cli.exe not found."}
+            if _warp_install_busy(detail):
+                return {"ok": True, "message": _warp_install_busy_message()}
+            return {
+                "ok": False,
+                "message": (
+                    "Cloudflare WARP is not installed and automatic installation failed: "
+                    f"{detail}. Approve the Windows UAC prompt and try again."
+                ),
+            }
         scope = "isolated"
         try:
             from proxy_chain import get_egress_config
@@ -964,9 +1029,11 @@ class AvatarControlApi:
                 return {"ok": False, "message": "WARP is not the active egress (Tor mode). Use Rotate Tor Circuit instead."}
             if emode == "custom":
                 return {"ok": False, "message": "WARP is not the active egress (Custom Proxy mode). Use Rotate Proxy Node instead."}
-            warp = find_warp_cli()
+            warp, install_detail = _ensure_warp_client_available(force=True)
             if not warp:
-                return {"ok": False, "message": "warp-cli.exe not found."}
+                if _warp_install_busy(install_detail):
+                    return {"ok": False, "message": _warp_install_busy_message()}
+                return {"ok": False, "message": f"Cloudflare WARP could not be installed automatically: {install_detail}"}
             with self._egress_lock:
                 cached_egress = self._egress_v6
             old_v6 = cached_egress or get_egress_v6(timeout=5.0) or (get_warp_local_v6() or "")
@@ -1288,9 +1355,11 @@ class AvatarControlApi:
 
     def repair_warp_connection(self) -> dict:
         """Purges stale cryptographic keys, resets endpoint overrides, and auto-repairs MITM errors."""
-        wb = find_warp_cli()
+        wb, detail = _ensure_warp_client_available(force=True)
         if not wb:
-            return {"ok": False, "message": "warp-cli.exe not found."}
+            if _warp_install_busy(detail):
+                return {"ok": True, "message": _warp_install_busy_message()}
+            return {"ok": False, "message": f"Cloudflare WARP could not be installed automatically: {detail}"}
         if not self._action_lock.acquire(blocking=False):
             return {"ok": False, "message": "Another rotation or setup action is already running."}
         try:
@@ -1624,10 +1693,18 @@ class AvatarControlApi:
                 emode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
             except Exception:
                 pass
-            if emode in ("warp", "clean") and not find_warp_cli():
-                return {"ok": False, "message": "Cloudflare WARP (warp-cli.exe) not found. Install WARP from https://1.1.1.1/ or switch to Tor / Custom Proxy mode."}
             if not find_opencode_cli():
                 return {"ok": False, "message": "OpenCode CLI not found. Install OpenCode from https://opencode.ai or run install.bat first."}
+            if emode in ("warp", "clean"):
+                warp_bin, install_detail = _ensure_warp_client_available(force=True)
+                if not warp_bin and not _warp_install_busy(install_detail):
+                    return {
+                        "ok": False,
+                        "message": (
+                            "Cloudflare WARP could not be installed automatically: "
+                            f"{install_detail}. Approve the Windows UAC prompt and click Install / Repair again."
+                        ),
+                    }
             _deploy_scripts_and_shims()
             _update_user_path(True)
             self.toggle_autostart(True)

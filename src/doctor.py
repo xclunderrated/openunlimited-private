@@ -180,7 +180,10 @@ def main() -> int:
         # WARP / Clean mode checks only (never touched in Tor / Custom modes)
         warp_bin = find_warp_cli()
         if not warp_bin:
-            _warn("warp-cli.exe not found — install Cloudflare WARP, or switch to Tor / Custom Proxy mode")
+            _warn(
+                "warp-cli.exe not found - the app downloads and installs Cloudflare WARP automatically "
+                "on launch / Install & Repair (run the Control Center and approve UAC), or switch to Tor / Custom Proxy mode"
+            )
         else:
             connected, warp_m, raw = warp_status(warp_bin)
             if connected:

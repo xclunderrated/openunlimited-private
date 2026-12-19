@@ -121,12 +121,55 @@ if (-not $WarpBin) {
 if (-not $WarpBin) {
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         Say "Cloudflare WARP not found — installing via winget..."
-        winget install --id Cloudflare.Warp -e --silent --accept-package-agreements --accept-source-agreements | Out-Null
+        try {
+            winget install --id Cloudflare.Warp -e --silent --accept-package-agreements --accept-source-agreements | Out-Null
+        } catch { }
         Start-Sleep -Seconds 3
         $WarpBin = $WarpCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $WarpBin) {
+            $wCmd = Get-Command warp-cli.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($wCmd) { $WarpBin = $wCmd.Source }
+        }
     }
 }
-if (-not $WarpBin) { Die "warp-cli.exe not found — install Cloudflare WARP from https://1.1.1.1/ and re-run." }
+if (-not $WarpBin) {
+    Say "Cloudflare WARP not found — downloading the official MSI..."
+    $WarpMsi = Join-Path $env:TEMP ("Cloudflare_WARP_" + [Guid]::NewGuid().ToString("N") + ".msi")
+    $WarpUrl = "https://downloads.cloudflareclient.com/v1/download/windows/ga"
+    try {
+        $curl = Get-Command curl.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($curl) {
+            & $curl.Source --fail --location --silent --show-error --noproxy "*" --connect-timeout 20 --max-time 1200 --retry 2 --output $WarpMsi $WarpUrl
+        }
+        if (-not (Test-Path -LiteralPath $WarpMsi) -or ((Get-Item -LiteralPath $WarpMsi).Length -lt 20MB)) {
+            Remove-Item -LiteralPath $WarpMsi -Force -ErrorAction SilentlyContinue
+            Invoke-WebRequest -Uri $WarpUrl -OutFile $WarpMsi -UseBasicParsing -TimeoutSec 1200
+        }
+        if ((Test-Path -LiteralPath $WarpMsi) -and ((Get-Item -LiteralPath $WarpMsi).Length -ge 20MB)) {
+            $msiArgs = "/i `"$WarpMsi`" /qn /norestart"
+            $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -Verb RunAs -Wait -PassThru -WindowStyle Hidden
+            if ($proc.ExitCode -in @(0, 3010, 1641)) {
+                for ($i = 0; $i -lt 35 -and -not $WarpBin; $i++) {
+                    Start-Sleep -Seconds 1
+                    $WarpBin = $WarpCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+                    if (-not $WarpBin) {
+                        $wCmd = Get-Command warp-cli.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+                        if ($wCmd) { $WarpBin = $wCmd.Source }
+                    }
+                }
+            } else {
+                Warn "Cloudflare WARP MSI exited with code $($proc.ExitCode)"
+            }
+        } else {
+            Warn "official Cloudflare WARP MSI download failed"
+        }
+    } catch {
+        Warn "automatic Cloudflare WARP install failed: $_"
+    } finally {
+        Remove-Item -LiteralPath $WarpMsi -Force -ErrorAction SilentlyContinue
+    }
+}
+if (-not $WarpBin) { Die "warp-cli.exe not found and automatic Cloudflare WARP installation failed. Approve the UAC prompt and re-run, or open OpencodeUnlimited-Multi.exe which retries automatically." }
 Ok "warp-cli found: $WarpBin"
 
 # ---------------------------------------------------------------- Stop existing workers

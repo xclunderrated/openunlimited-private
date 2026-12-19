@@ -1317,6 +1317,7 @@
     const st = s.stats || {};
     const db = st.db || {};
     const eg = s.egress || {};
+    const wi = s.warp_auto_install || {};
     const curMode = String(eg.mode || "warp").toLowerCase();
     const warpLane = curMode === "warp" || curMode === "clean";
     const isClean = curMode === "clean";
@@ -1352,6 +1353,14 @@
         pillDot.className = "dot";
         pillTxt.textContent = isIsoScope ? "WARP CONNECTED • VERIFYING" : "WARP CONNECTED • VERIFYING IPv6";
         pillBody = isIsoScope ? "WARP is connected. The app-only SOCKS5 egress (/64) is being verified." : "WARP is connected. Waiting for the adapter IPv6 and external egress check.";
+      } else if (wi.in_progress) {
+        pillDot.className = "dot spin";
+        pillTxt.textContent = "INSTALLING CLOUDFLARE WARP AUTOMATICALLY...";
+        pillBody = "Cloudflare WARP is missing and is being downloaded and installed automatically. Approve the Windows UAC prompt if shown. This can take a few minutes.";
+      } else if (wi.last_error && Number(wi.next_attempt_ts || 0) > Date.now() / 1000) {
+        pillDot.className = "dot bad";
+        pillTxt.textContent = "WARP AUTO-INSTALL PAUSED";
+        pillBody = `Automatic Cloudflare WARP installation did not finish: ${wi.last_error}. Click Connect WARP or Install / Repair System to retry immediately.`;
       } else {
         pillDot.className = "dot bad";
         pillTxt.textContent = isClean ? "CLEAN WARP OFFLINE • FAIL-CLOSED" : "WARP OFFLINE • FAIL-CLOSED";
@@ -1602,7 +1611,7 @@
       if (isIsoScope) {
         adapterV6El.textContent = w.connected ? "127.0.0.1:40000" : "Not active";
         setTag($("warpModeTag"), warpModeText, w.connected ? "ok" : "bad");
-        $("adapterSub").textContent = w.connected ? "App-only SOCKS5 listener" : "Waiting for WARP proxy mode";
+        $("adapterSub").textContent = w.connected ? "App-only SOCKS5 listener" : (wi.in_progress ? "Installing Cloudflare WARP automatically..." : "Waiting for WARP proxy mode");
       } else {
         adapterV6El.textContent = w.adapter_v6 || "Not active";
         setTag($("warpModeTag"), warpModeText, w.adapter_v6 ? "ok" : (w.connected ? "warn" : "bad"));
