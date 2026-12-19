@@ -122,6 +122,13 @@ var
 // Prerequisite detection (registry / files only, no system changes)
 // ---------------------------------------------------------------------
 
+function UserProfileDir(): String;
+begin
+  Result := GetEnv('USERPROFILE');
+  if Result = '' then
+    Result := ExpandConstant('{localappdata}\..\..');
+end;
+
 function DetectWarp(var FoundPath: String): Boolean;
 var
   P: String;
@@ -283,7 +290,7 @@ begin
   Result := False;
   FoundPath := '';
 
-  P := ExpandConstant('{userprofile}\.opencode\bin\opencode.exe');
+  P := UserProfileDir() + '\.opencode\bin\opencode.exe';
   if FileExists(P) then
   begin
     FoundPath := P;
@@ -304,7 +311,7 @@ begin
     Result := True;
     Exit;
   end;
-  P := ExpandConstant('{userprofile}\.bun\bin\opencode.exe');
+  P := UserProfileDir() + '\.bun\bin\opencode.exe';
   if FileExists(P) then
   begin
     FoundPath := P;
@@ -821,7 +828,7 @@ begin
     AddFailure('OpenCode CLI was selected but its zip archive is not available in the setup temp folder.');
     Exit;
   end;
-  DestDir := ExpandConstant('{userprofile}\.opencode\bin');
+  DestDir := UserProfileDir() + '\.opencode\bin';
   Log('Extracting the standalone OpenCode CLI to ' + DestDir + '...');
   try
     ForceDirectories(DestDir);
