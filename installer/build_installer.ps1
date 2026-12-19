@@ -1,13 +1,27 @@
 <#
 .SYNOPSIS
-    Builds dist\OpencodeUnlimited-Setup.exe from installer\OpencodeUnlimited-Setup.iss.
+    Builds the Opencode Unlimited installer from installer\OpencodeUnlimited-Setup.iss.
+.DESCRIPTION
     Requires OpencodeUnlimited-Multi.exe (build it first with build_multi_exe.ps1).
+    Without -Bundled, produces dist\OpencodeUnlimited-Setup.exe, which downloads
+    missing prerequisites from their official sources during setup.
+    With -Bundled, downloads the official prerequisite packages (if needed) and
+    produces dist\OpencodeUnlimited-Setup-Offline.exe with everything embedded.
     Inno Setup 7 is located automatically; if missing, the script installs it
     per-user from the official installer, with winget as a fallback.
+.PARAMETER ISCC
+    Path to ISCC.exe (Inno Setup 7). Defaults to ISCC_PATH or auto-detection.
+.PARAMETER Bundled
+    Build the offline installer with Cloudflare WARP, WebView2, OpenCode Desktop,
+    and the OpenCode CLI zip embedded.
+.PARAMETER ForcePrereqDownload
+    Re-download the bundled prerequisite packages even if valid copies exist.
 #>
 [CmdletBinding()]
 param(
-    [string]$ISCC = $env:ISCC_PATH
+    [string]$ISCC = $env:ISCC_PATH,
+    [switch]$Bundled,
+    [switch]$ForcePrereqDownload
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,7 +34,11 @@ $IssPath = Join-Path $InstallerDir "OpencodeUnlimited-Setup.iss"
 $RootExe = Join-Path $Root "OpencodeUnlimited-Multi.exe"
 $PayloadDir = Join-Path $InstallerDir "payload"
 $PayloadExe = Join-Path $PayloadDir "OpencodeUnlimited-Multi.exe"
-$OutExe = Join-Path $Root "dist\OpencodeUnlimited-Setup.exe"
+if ($Bundled) {
+    $OutExe = Join-Path $Root "dist\OpencodeUnlimited-Setup-Offline.exe"
+} else {
+    $OutExe = Join-Path $Root "dist\OpencodeUnlimited-Setup.exe"
+}
 
 function Find-ISCC {
     param([string]$Preferred)
@@ -75,6 +93,16 @@ if (Test-Path -LiteralPath $RootExe) {
 }
 if (-not (Test-Path -LiteralPath $PayloadExe)) {
     throw "Missing installer payload. Run .\build_multi_exe.ps1 first (expected $RootExe)."
+}
+
+if ($Bundled) {
+    $FetchScript = Join-Path $InstallerDir "fetch_prereqs.ps1"
+    if (-not (Test-Path -LiteralPath $FetchScript)) {
+        throw "Bundled prerequisite downloader not found: $FetchScript"
+    }
+    $PrereqDir = Join-Path $InstallerDir "prereqs"
+    Write-Host "Preparing bundled prerequisite packages in $PrereqDir ..." -ForegroundColor Cyan
+    & $FetchScript -DestDir $PrereqDir -Force:$ForcePrereqDownload
 }
 
 $IsccExe = Find-ISCC -Preferred $ISCC
@@ -138,7 +166,12 @@ if (-not $IsccExe) {
 Write-Host "Building installer with $IsccExe ..." -ForegroundColor Cyan
 Push-Location $InstallerDir
 try {
-    & $IsccExe $IssPath
+    $IsccArgs = @()
+    if ($Bundled) {
+        $IsccArgs += "/DBundledPrereqs=1"
+    }
+    $IsccArgs += $IssPath
+    & $IsccExe @IsccArgs
     $Rc = $LASTEXITCODE
     if ($Rc -ne 0) {
         throw "ISCC.exe exited with code $Rc"
