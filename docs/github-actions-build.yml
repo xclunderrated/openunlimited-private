@@ -26,7 +26,7 @@ jobs:
 
       - name: Build OpencodeUnlimited-Multi.exe
         shell: pwsh
-        run: ./build_multi_exe.ps1
+        run: ./build.ps1
 
       - name: Run offline unit tests
         shell: pwsh

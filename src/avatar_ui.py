@@ -1693,7 +1693,7 @@ class AvatarControlApi:
             except Exception:
                 pass
             if not find_opencode_cli():
-                return {"ok": False, "message": "OpenCode CLI not found. Install OpenCode from https://opencode.ai or run install.bat first."}
+                return {"ok": False, "message": "OpenCode CLI not found. Install OpenCode from https://opencode.ai or run the installer / click Install / Repair System."}
             if emode in ("warp", "clean"):
                 warp_bin, install_detail = _ensure_warp_client_available(force=True)
                 if not warp_bin and not _warp_install_busy(install_detail):

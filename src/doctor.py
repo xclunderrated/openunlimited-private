@@ -91,7 +91,7 @@ def main() -> int:
     elif _task_exists(TASK_KEEPER):
         _bad(f"keeper down (task installed) — run: schtasks /Run /TN {TASK_KEEPER}")
     else:
-        _bad("keeper not running & scheduled task missing — re-run install.ps1")
+        _bad("keeper not running & scheduled task missing — open the app and click Install / Repair System")
 
     # 2. Egress Mode Check (WARP, Tor, or Custom Proxy)
     mode = "warp"
@@ -235,7 +235,7 @@ def main() -> int:
     elif _task_exists(TASK_GUARD):
         _bad(f"zen-guard down (task installed) — run: schtasks /Run /TN {TASK_GUARD}")
     else:
-        _bad("zen-guard not running & scheduled task missing — re-run install.ps1")
+        _bad("zen-guard not running & scheduled task missing — open the app and click Install / Repair System")
 
     if GUARD_STATE_FILE.is_file():
         try:
@@ -253,17 +253,17 @@ def main() -> int:
         if mode in ("warp", "clean"):
             _warn(
                 "firewall kill-switch not installed (proxy fails closed via WARP IPv6/isolated bind; "
-                "run install.bat as Admin to add firewall rule)"
+                "run OpencodeUnlimited-Multi.exe --install from an elevated terminal to add the firewall rule)"
             )
         elif mode == "tor":
             _warn(
                 "firewall kill-switch not installed (Tor lane uses SOCKS5 only and fails closed in strict mode; "
-                "run install.bat as Admin to add firewall rule)"
+                "run OpencodeUnlimited-Multi.exe --install from an elevated terminal to add the firewall rule)"
             )
         else:
             _warn(
                 "firewall kill-switch not installed (custom proxy lane fails over within the pool and "
-                "fails closed in strict mode; run install.bat as Admin to add firewall rule)"
+                "fails closed in strict mode; run OpencodeUnlimited-Multi.exe --install from an elevated terminal to add the firewall rule)"
             )
 
     # 7. Real opencode binary + PATH shim check
@@ -290,7 +290,7 @@ def main() -> int:
     elif proxy_up:
         _warn(
             f"service proxy listening on 127.0.0.1:{SERVICE_PROXY_PORT}, but service.json not wired — "
-            "use Install / Repair in the app or re-run install.bat"
+            "use Install / Repair System in the app"
         )
     else:
         _warn(

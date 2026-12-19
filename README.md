@@ -54,17 +54,22 @@ You can uncheck anything you already have. The installer does not download anyth
 
 ## Build it yourself (optional)
 
-Needs Windows 10/11 x64, Python 3.10+ (3.12 recommended), and internet access.
+Needs Windows 10/11 x64, Python 3.10+ (3.12 recommended), and internet access. There is one build script: `build.ps1`.
 
 ```powershell
-# Build the app
-powershell -ExecutionPolicy Bypass -File .\build_multi_exe.ps1
+# Build the portable app (OpencodeUnlimited-Multi.exe)
+powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build the offline installer with all prerequisites bundled
-powershell -ExecutionPolicy Bypass -File .\installer\build_installer.ps1 -Bundled
+# Build the offline installer with all prerequisites included (recommended)
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Bundled
+
+# Build the small online installer (downloads missing pieces during setup)
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Installer
 ```
 
-The result is written to `dist\OpencodeUnlimited-Setup-Offline.exe`.
+- Offline installer output: `dist\OpencodeUnlimited-Setup-Offline.exe`
+- Online installer output: `dist\OpencodeUnlimited-Setup.exe`
+- Already built the app and only changed installer files? Add `-InstallerOnly` to skip rebuilding the app.
 
 ---
 
