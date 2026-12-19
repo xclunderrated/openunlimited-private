@@ -341,6 +341,9 @@ def ensure_warp_client(force: bool = False) -> tuple[bool, str]:
     """
     existing = find_warp_cli()
     if existing:
+        # Clear any stale failure/in-progress state if WARP was installed
+        # manually or by another process after a previous failed attempt.
+        _record_success(existing)
         return True, existing
 
     if not force:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -40,6 +41,18 @@ class WarpInstallerTests(unittest.TestCase):
 
     def test_existing_client_skips_download_and_install(self) -> None:
         p1, p2, p3 = self._common_patches()
+        # Seed a previous failure so we can verify stale state is cleared.
+        self.state.write_text(
+            json.dumps(
+                {
+                    "in_progress": False,
+                    "attempts": 2,
+                    "next_attempt_ts": time.time() + 3600,
+                    "last_error": "old failure",
+                }
+            ),
+            encoding="utf-8",
+        )
         with p1, p2, p3, \
              mock.patch.object(w, "find_warp_cli", return_value=FAKE_WARP), \
              mock.patch.object(w, "_download_warp_msi") as download, \
@@ -49,6 +62,10 @@ class WarpInstallerTests(unittest.TestCase):
         self.assertEqual(detail, FAKE_WARP)
         download.assert_not_called()
         install.assert_not_called()
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(state["attempts"], 0)
+        self.assertEqual(state["next_attempt_ts"], 0)
+        self.assertEqual(state["last_error"], "")
 
     def test_missing_client_downloads_installs_and_records_success(self) -> None:
         p1, p2, p3 = self._common_patches()

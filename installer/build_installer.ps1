@@ -2,8 +2,8 @@
 .SYNOPSIS
     Builds dist\OpencodeUnlimited-Setup.exe from installer\OpencodeUnlimited-Setup.iss.
     Requires OpencodeUnlimited-Multi.exe (build it first with build_multi_exe.ps1).
-    Inno Setup is located automatically; if missing, the script installs it with winget
-    or the official Inno Setup installer.
+    Inno Setup 7 is located automatically; if missing, the script installs it
+    per-user from the official installer, with winget as a fallback.
 #>
 [CmdletBinding()]
 param(
@@ -54,7 +54,7 @@ function Find-ISCC {
     )
     foreach ($reg in $regRoots) {
         $entries = Get-ItemProperty -Path $reg -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -match '^Inno Setup 7' -and $_.InstallLocation }
+            Where-Object { $_.DisplayName -match 'Inno Setup.*\b7\.' -and $_.InstallLocation }
         foreach ($entry in $entries) {
             $candidate = Join-Path $entry.InstallLocation "ISCC.exe"
             if (Test-Path -LiteralPath $candidate) {
@@ -102,13 +102,15 @@ if (-not $IsccExe) {
         }
     }
     if (-not $downloaded) {
+        $oldProxy = $env:HTTP_PROXY; $oldHttpsProxy = $env:HTTPS_PROXY
+        $env:HTTP_PROXY = $null; $env:HTTPS_PROXY = $null
         try {
-            $oldProxy = $env:HTTP_PROXY; $env:HTTP_PROXY = $null
             Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing
         } catch {
             Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
         } finally {
             if ($oldProxy) { $env:HTTP_PROXY = $oldProxy }
+            if ($oldHttpsProxy) { $env:HTTPS_PROXY = $oldHttpsProxy }
         }
         $downloaded = (Test-Path -LiteralPath $setup) -and ((Get-Item -LiteralPath $setup).Length -gt 1MB)
     }

@@ -555,8 +555,8 @@ begin
     if (not HasWarp) and (not WantWarp) then
     begin
       if MsgBox('Cloudflare WARP was not detected and is not selected for download.' + #13#10#13#10 +
-                'WARP modes and the default first-run integration need Cloudflare WARP. Setup will still install and launch Opencode Unlimited, but automatic integration may be skipped until WARP is installed or you switch to Tor / Custom Proxy mode in the Control Center.' + #13#10#13#10 +
-                'Continue without installing WARP?',
+                'WARP modes and the default first-run integration need Cloudflare WARP. If you continue, Opencode Unlimited will download and install WARP automatically on first launch or when "Install / Repair System" runs (Windows will ask for administrator approval once), unless you switch to Tor / Custom Proxy mode in the Control Center.' + #13#10#13#10 +
+                'Continue without installing WARP during setup?',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDNO then
       begin
         Result := False;

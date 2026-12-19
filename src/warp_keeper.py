@@ -311,7 +311,7 @@ def main() -> int:
         startup_mode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
     except Exception:
         pass
-    if startup_mode in ("warp", "clean") and not warp_bin:
+    if startup_mode in ("warp", "clean") and not warp_bin and not is_keeper_paused():
         ok, detail = ensure_warp_client(force=False)
         warp_bin = find_warp_cli()
         append_log(
@@ -339,7 +339,8 @@ def main() -> int:
                 pass
 
             if mode in ("warp", "clean"):
-                if not warp_bin:
+                # Re-detect if WARP was removed/installed after startup.
+                if not warp_bin or not os.path.isfile(warp_bin):
                     warp_bin = find_warp_cli()
                 if (
                     not warp_bin
