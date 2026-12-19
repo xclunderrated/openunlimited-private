@@ -12,8 +12,8 @@ UNIT_KEEPER="/etc/systemd/system/${BRAND}-keeper.service"
 UNIT_GUARD="$HOME/.config/systemd/user/${BRAND}-guard.service"
 SHIM="$HOME/.local/bin/opencode"
 SUDOERS_FILE="/etc/sudoers.d/$BRAND"
-REPO="https://github.com/ShadowySphinX/Opencode-Unlimited-Limit-Bypass-"
-RAW="https://raw.githubusercontent.com/ShadowySphinX/Opencode-Unlimited-Limit-Bypass-/main"
+REPO="https://github.com/acapyb/opencode-unlimited"
+RAW="https://raw.githubusercontent.com/acapyb/opencode-unlimited/main"
 
 say(){ echo -e "  $*"; }
 ok(){ echo -e "  \e[32m✓\e[0m $*"; }
@@ -26,7 +26,7 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" 2>/dev/null && pwd)"
 echo ""
 echo "  ==================================================="
 echo "  Opencode Unlimited Usage (Linux v2.4.0)"
-echo "  Created & Maintained by Avatar (ShadowySphinX)"
+echo "  Created & Maintained by cluWu"
 echo "  ==================================================="
 echo ""
 
@@ -75,10 +75,10 @@ elif command -v opencode >/dev/null 2>&1; then
 fi
 if [ -z "$OC_REAL" ]; then
   say "opencode CLI not found — installing (official installer)"
-  if curl -fsSL https://opencode.ai/install 2>/dev/null | bash >/dev/null 2>&1; then
+  if curl -fsSL https://opencode.ai/v2/install 2>/dev/null | bash >/dev/null 2>&1; then
     [ -x "$HOME/.opencode/bin/opencode" ] && OC_REAL="$HOME/.opencode/bin/opencode"
   fi
-  [ -n "$OC_REAL" ] || die "opencode install failed — do it yourself: https://opencode.ai/install"
+  [ -n "$OC_REAL" ] || die "opencode install failed — do it yourself: https://opencode.ai/docs"
   ok "opencode installed"
 else
   ok "opencode found: $OC_REAL"

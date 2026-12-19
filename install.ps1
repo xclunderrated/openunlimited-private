@@ -34,7 +34,7 @@ function Test-IsAdmin {
 Write-Host ""
 Write-Host "  ==================================================="
 Write-Host "  Opencode Unlimited (Windows v2.4.0)"
-Write-Host "  Created & Maintained by Avatar (ShadowySphinX)"
+Write-Host "  Created & Maintained by cluWu"
 Write-Host "  ==================================================="
 Write-Host ""
 
@@ -76,6 +76,7 @@ Ok "python: $PyExe"
 
 # ---------------------------------------------------------------- OpenCode CLI
 $OcCandidates = @(
+    (Join-Path $env:LOCALAPPDATA "Programs\ai.opencode.desktop\opencode-cli.exe"),
     (Join-Path $env:LOCALAPPDATA "Programs\ai.opencode.desktop\resources\opencode-cli.exe"),
     (Join-Path $env:USERPROFILE ".opencode\bin\opencode.exe"),
     (Join-Path $env:LOCALAPPDATA "opencode\opencode.exe"),
@@ -90,13 +91,18 @@ if (-not $OcReal) {
     if ($onPath) { $OcReal = $onPath.Source }
 }
 if (-not $OcReal) {
-    Say "opencode CLI not found — running official Windows installer..."
+    Say "opencode CLI not found - downloading official Windows CLI..."
     try {
-        Invoke-Expression (Invoke-RestMethod -Uri "https://opencode.ai/install.ps1")
+        $OcZip = Join-Path $env:TEMP "opencode-windows-x64.zip"
+        $OcDir = Join-Path $env:USERPROFILE ".opencode\bin"
+        Invoke-WebRequest -Uri "https://opencode.ai/update/api/latest/cli/opencode/opencode-windows-x64.zip" -OutFile $OcZip -UseBasicParsing
+        New-Item -ItemType Directory -Force -Path $OcDir | Out-Null
+        Expand-Archive -LiteralPath $OcZip -DestinationPath $OcDir -Force
+        Remove-Item $OcZip -Force -ErrorAction SilentlyContinue
+        $OcReal = $OcCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     } catch {
-        Warn "official installer failed: $_"
+        Warn "official CLI download failed: $_"
     }
-    $OcReal = $OcCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 if (-not $OcReal) { Die "opencode CLI not found — install OpenCode first (https://opencode.ai)." }
 Ok "opencode found: $OcReal"
@@ -180,7 +186,7 @@ if (Test-IsAdmin) {
     Warn "not elevated — skipping optional Windows Firewall rule (zen-proxy still fails closed via WARP IPv6 bind)"
 }
 
-# ---------------------------------------------------------------- Connect WARP in TUN mode (before starting keeper so they never race)
+# ---------------------------------------------------------------- Bring WARP up in App-Only (isolated) mode (before starting keeper so they never race)
 function Invoke-Warp([string[]]$WarpArgs) {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
@@ -194,23 +200,122 @@ function Invoke-Warp([string[]]$WarpArgs) {
     }
 }
 
+function Test-LocalPort([int]$Port, [int]$TimeoutMs = 1200) {
+    $client = $null
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) { return $false }
+        $client.EndConnect($iar)
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($client) { try { $client.Close() } catch { } }
+    }
+}
+
+function Test-WarpRegistrationPresent {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $raw = (Invoke-Warp @("-j", "registration", "show") | Out-String).Trim()
+        if (-not $raw) { return $false }
+        $low = $raw.ToLowerInvariant()
+        if ($low -match "not registered|no registration|registration missing|missing registration|does not exist|error:|failed to") {
+            return $false
+        }
+        if ($raw.StartsWith("{")) {
+            try {
+                $obj = $raw | ConvertFrom-Json
+                if ($null -eq $obj) { return $false }
+                if ($obj.PSObject.Properties.Name -contains "error") { return $false }
+            } catch {
+                return $false
+            }
+        }
+        return $true
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Ensure-WarpRegistration {
+    if (Test-WarpRegistrationPresent) { return $true }
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        $out = (Invoke-Warp @("registration", "new") | Out-String)
+        $low = $out.ToLowerInvariant()
+        if (Test-WarpRegistrationPresent) { return $true }
+        if ($low -match "old registration is still around") {
+            Invoke-Warp @("registration", "delete") | Out-Null
+            Start-Sleep -Seconds (2 + $attempt)
+            continue
+        }
+        if ($low -match "communicate with the warp api|timed out|timeout|network") {
+            Start-Sleep -Seconds (2 * ($attempt + 1))
+            continue
+        }
+        Start-Sleep -Milliseconds 800
+    }
+    return (Test-WarpRegistrationPresent)
+}
+
 if (-not $SkipWarmCheck) {
-    Say "configuring Cloudflare WARP in TUN mode..."
-    Invoke-Warp @("registration", "new") | Out-Null
-    Invoke-Warp @("tunnel", "protocol", "set", "WireGuard") | Out-Null
-    Invoke-Warp @("mode", "warp") | Out-Null
+    $WarpScope = "isolated"
+    try {
+        $EgressCfg = Join-Path $env:LOCALAPPDATA "opencode-unlimited\lane\egress_mode.json"
+        if (Test-Path $EgressCfg) {
+            $cfgObj = Get-Content $EgressCfg -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+            if ($cfgObj -and $cfgObj.warp_scope -eq "tun") { $WarpScope = "tun" }
+        }
+    } catch { }
+    if (-not (Ensure-WarpRegistration)) {
+        # Best-effort: keep any existing usable registration and let keeper heal.
+        Warn "WARP registration could not be refreshed now — continuing with existing state if available"
+    }
+    if ($WarpScope -eq "tun") {
+        Say "configuring Cloudflare WARP in Full TUN mode (configured in app)..."
+        Invoke-Warp @("tunnel", "protocol", "set", "WireGuard") | Out-Null
+        Invoke-Warp @("mode", "warp") | Out-Null
+    } else {
+        Say "configuring Cloudflare WARP in App-Only (isolated) proxy mode..."
+        Invoke-Warp @("tunnel", "protocol", "set", "WireGuard") | Out-Null
+        Invoke-Warp @("proxy", "port", "40000") | Out-Null
+        Invoke-Warp @("mode", "proxy") | Out-Null
+    }
     Invoke-Warp @("connect") | Out-Null
     $Connected = $false
-    for ($i = 0; $i -lt 10; $i++) {
+    for ($i = 0; $i -lt 12; $i++) {
         Start-Sleep -Seconds 2
-        $st = (Invoke-Warp @("status") | Select-Object -First 1)
-        if ($st -match "Connected" -and $st -notmatch "Disconnected") {
-            $Connected = $true
-            break
+        $statusObj = $null
+        try {
+            $stRaw = (Invoke-Warp @("-j", "status") | Out-String).Trim()
+            if ($stRaw.StartsWith("{")) { $statusObj = $stRaw | ConvertFrom-Json }
+        } catch { }
+        if ($statusObj -and $statusObj.status -eq "Connected") {
+            if ($WarpScope -eq "tun" -or (Test-LocalPort 40000)) {
+                $Connected = $true
+                break
+            }
+        }
+        if (-not $statusObj) {
+            $st = ((Invoke-Warp @("status") | Select-Object -First 1) | Out-String)
+            if ($st -match "Connected" -and $st -notmatch "Disconnected") {
+                if ($WarpScope -eq "tun" -or (Test-LocalPort 40000)) {
+                    $Connected = $true
+                    break
+                }
+            }
         }
     }
     if ($Connected) {
-        Ok "warp tunnel: connected (TUN mode)"
+        if ($WarpScope -eq "tun") {
+            Ok "warp tunnel: connected (Full TUN mode)"
+        } else {
+            Ok "warp tunnel: connected (isolated proxy 127.0.0.1:40000)"
+        }
     } else {
         Warn "warp tunnel still connecting — warp-keeper will keep retrying"
     }
@@ -244,7 +349,7 @@ function Register-BgTask([string]$TaskName, [string]$ScriptFile, [string]$Desc) 
     }
 }
 
-$tk1 = Register-BgTask -TaskName $TaskKeeper -ScriptFile "warp_keeper.py" -Desc "Opencode Unlimited — WARP TUN keeper"
+$tk1 = Register-BgTask -TaskName $TaskKeeper -ScriptFile "warp_keeper.py" -Desc "Opencode Unlimited — WARP tunnel keeper"
 $tk2 = Register-BgTask -TaskName $TaskGuard  -ScriptFile "zen_guard.py"  -Desc "Opencode Unlimited — quota wall auto-rotator"
 if ($tk1 -and $tk2) {
     Ok "scheduled background tasks registered & started ($TaskKeeper, $TaskGuard)"

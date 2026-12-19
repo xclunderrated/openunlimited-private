@@ -3,117 +3,164 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Opencode Unlimited — Made by Avatar</title>
+<meta name="author" content="cluWu" />
+<title>Opencode Unlimited — made by cluWu</title>
 <style>
   :root {
-    --bg: #070b14;
-    --bg2: #0c1322;
-    --card: rgba(15, 23, 42, 0.72);
-    --card-hover: rgba(20, 30, 54, 0.9);
+    --bg: #050811;
+    --bg-2: #0a1120;
+    --panel: rgba(13, 21, 39, 0.78);
+    --panel-2: rgba(9, 15, 29, 0.86);
+    --panel-solid: #0c1628;
     --border: rgba(148, 163, 184, 0.14);
-    --border-glow: rgba(56, 189, 248, 0.42);
-    --text: #e2e8f0;
+    --border-strong: rgba(148, 163, 184, 0.26);
+    --border-glow: rgba(56, 189, 248, 0.48);
+    --text: #e8eef8;
     --muted: #94a3b8;
     --dim: #64748b;
     --cyan: #22d3ee;
     --sky: #38bdf8;
     --violet: #a78bfa;
+    --emerald: #34d399;
     --green: #10b981;
-    --amber: #f59e0b;
-    --red: #ef4444;
-    --mono: "Cascadia Code", "Consolas", monospace;
-    --sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    --amber: #fbbf24;
+    --orange: #f59e0b;
+    --red: #f87171;
+    --mono: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
+    --sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --shadow: 0 18px 46px rgba(0, 0, 0, 0.42);
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
 
   body {
     font-family: var(--sans);
-    background:
-      radial-gradient(900px 500px at 8% -10%, rgba(34, 211, 238, 0.12), transparent 60%),
-      radial-gradient(800px 500px at 95% 0%, rgba(167, 139, 250, 0.12), transparent 60%),
-      linear-gradient(180deg, #060911 0%, #09101d 100%);
     color: var(--text);
+    background:
+      radial-gradient(1100px 580px at 8% -12%, rgba(34, 211, 238, 0.13), transparent 62%),
+      radial-gradient(900px 520px at 94% -8%, rgba(167, 139, 250, 0.13), transparent 60%),
+      radial-gradient(760px 480px at 55% 112%, rgba(16, 185, 129, 0.08), transparent 62%),
+      linear-gradient(180deg, #050811 0%, #08101f 58%, #060a14 100%);
     height: 100vh;
     display: flex;
     flex-direction: column;
     overflow: hidden;
     user-select: none;
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
   }
 
-  /* Header */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(rgba(148, 163, 184, 0.032) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 163, 184, 0.032) 1px, transparent 1px);
+    background-size: 44px 44px;
+    -webkit-mask-image: radial-gradient(ellipse at 50% 0%, black 0%, transparent 78%);
+    mask-image: radial-gradient(ellipse at 50% 0%, black 0%, transparent 78%);
+  }
+
+  ::selection { background: rgba(56, 189, 248, 0.34); color: #fff; }
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.22); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.36); }
+
+  button, select, input { font-family: inherit; outline: none; }
+  button:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--cyan);
+    outline-offset: 2px;
+  }
+
+  /* ---------- Header ---------- */
   .topbar {
+    position: relative;
+    z-index: 2;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 22px;
+    gap: 14px;
+    padding: 13px 22px;
     border-bottom: 1px solid var(--border);
-    background: rgba(7, 11, 20, 0.82);
-    backdrop-filter: blur(14px);
+    background: rgba(5, 9, 18, 0.78);
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
     flex-shrink: 0;
   }
 
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 
   .logo-box {
-    width: 38px;
-    height: 38px;
-    border-radius: 11px;
-    background: linear-gradient(135deg, rgba(34,211,238,0.18), rgba(167,139,250,0.2));
+    width: 42px;
+    height: 42px;
+    flex-shrink: 0;
+    border-radius: 13px;
+    background:
+      radial-gradient(circle at 28% 22%, rgba(34, 211, 238, 0.35), transparent 55%),
+      linear-gradient(135deg, rgba(34, 211, 238, 0.2), rgba(167, 139, 250, 0.22));
     border: 1px solid rgba(56, 189, 248, 0.45);
     display: grid;
     place-items: center;
-    box-shadow: 0 0 18px rgba(34, 211, 238, 0.16);
+    box-shadow: 0 0 22px rgba(34, 211, 238, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   }
 
   .brand-title {
     font-size: 16px;
-    font-weight: 700;
-    letter-spacing: 0.4px;
+    font-weight: 760;
+    letter-spacing: 0.7px;
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
+    flex-wrap: wrap;
+    line-height: 1.15;
   }
 
   .avatar-badge {
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 10.5px;
+    font-weight: 700;
     padding: 3px 9px;
     border-radius: 999px;
-    background: linear-gradient(90deg, rgba(34,211,238,0.18), rgba(167,139,250,0.22));
-    border: 1px solid rgba(167, 139, 250, 0.45);
+    background: linear-gradient(90deg, rgba(34, 211, 238, 0.2), rgba(167, 139, 250, 0.24));
+    border: 1px solid rgba(167, 139, 250, 0.48);
     color: #e0f2fe;
-    letter-spacing: 0.5px;
-    text-transform: uppercase;
+    letter-spacing: 0.45px;
+    text-transform: lowercase;
+    box-shadow: 0 0 14px rgba(167, 139, 250, 0.16);
   }
 
   .brand-sub {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--muted);
-    margin-top: 2px;
+    margin-top: 3px;
+    letter-spacing: 0.15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 640px;
   }
 
-  .top-right {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
+  .top-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 
   .status-pill {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 7px 13px;
+    padding: 8px 14px;
     border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    border: 1px solid var(--border);
-    background: rgba(15, 23, 42, 0.85);
-    transition: all 0.2s ease;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.35px;
+    border: 1px solid var(--border-strong);
+    background: rgba(12, 20, 38, 0.86);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    transition: border-color 0.2s ease, background 0.2s ease;
+    white-space: nowrap;
   }
 
   .dot {
@@ -121,9 +168,10 @@
     height: 8px;
     border-radius: 50%;
     background: var(--amber);
-    box-shadow: 0 0 8px var(--amber);
+    box-shadow: 0 0 9px var(--amber);
+    flex-shrink: 0;
   }
-  .dot.ok { background: var(--green); box-shadow: 0 0 10px var(--green); animation: pulse 2.2s infinite; }
+  .dot.ok { background: var(--emerald); box-shadow: 0 0 10px var(--emerald); animation: pulse 2.2s infinite; }
   .dot.bad { background: var(--red); box-shadow: 0 0 10px var(--red); }
   .dot.spin { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); animation: pulse 0.8s infinite; }
 
@@ -132,123 +180,127 @@
     50% { opacity: 0.45; transform: scale(1.25); }
   }
 
-  /* Main scrollable workspace */
+  /* ---------- Workspace ---------- */
   .main {
+    position: relative;
+    z-index: 1;
     flex: 1;
     overflow-y: auto;
-    padding: 18px 22px 14px;
+    padding: 16px 22px 14px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 13px;
   }
 
-  .main::-webkit-scrollbar { width: 7px; }
-  .main::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.22); border-radius: 999px; }
-
-  /* Hero Actions */
-  .hero-actions {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 11px;
-  }
-
+  /* ---------- Buttons ---------- */
   .btn {
     border: 1px solid var(--border);
-    background: var(--card);
+    background: linear-gradient(180deg, rgba(21, 33, 58, 0.82), rgba(12, 20, 37, 0.86));
     color: var(--text);
-    border-radius: 12px;
-    padding: 11px 14px;
-    font-family: var(--sans);
-    font-size: 13px;
-    font-weight: 600;
+    border-radius: 11px;
+    padding: 10px 13px;
+    font-size: 12.5px;
+    font-weight: 650;
     cursor: pointer;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    transition: all 0.16s ease;
+    gap: 7px;
+    transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
     position: relative;
+    white-space: nowrap;
+    line-height: 1.25;
   }
-
   .btn:hover:not(:disabled) {
     border-color: var(--border-glow);
-    background: var(--card-hover);
+    background: linear-gradient(180deg, rgba(26, 41, 70, 0.92), rgba(14, 24, 44, 0.94));
     transform: translateY(-1px);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
   }
   .btn:active:not(:disabled) { transform: translateY(0); }
-  .btn:disabled { opacity: 0.52; cursor: wait; }
+  .btn:disabled { opacity: 0.5; cursor: wait; }
 
   .btn-primary {
-    background: linear-gradient(135deg, rgba(14,165,233,0.26), rgba(139,92,246,0.24));
-    border-color: rgba(56, 189, 248, 0.5);
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.3), rgba(139, 92, 246, 0.28));
+    border-color: rgba(56, 189, 248, 0.52);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
   }
   .btn-primary:hover:not(:disabled) {
-    background: linear-gradient(135deg, rgba(14,165,233,0.38), rgba(139,92,246,0.34));
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.42), rgba(139, 92, 246, 0.38));
+    border-color: rgba(125, 211, 252, 0.72);
   }
 
   .btn-hop {
-    background: linear-gradient(135deg, rgba(16,185,129,0.2), rgba(34,211,238,0.18));
-    border-color: rgba(16, 185, 129, 0.45);
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(34, 211, 238, 0.18));
+    border-color: rgba(52, 211, 153, 0.45);
+  }
+  .btn-hop:hover:not(:disabled) {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.36), rgba(34, 211, 238, 0.28));
+    border-color: rgba(52, 211, 153, 0.7);
   }
 
-  .btn-sm {
-    padding: 6px 10px;
-    font-size: 11.5px;
-    border-radius: 8px;
+  .btn-warn {
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #fde68a;
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.18), rgba(120, 53, 15, 0.16));
   }
+  .btn-warn:hover:not(:disabled) { border-color: rgba(251, 191, 36, 0.72); }
 
-  .btn-danger {
-    border-color: rgba(239, 68, 68, 0.35);
-    color: #fecaca;
+  .btn-cyan {
+    border-color: rgba(34, 211, 238, 0.45);
+    color: #cffafe;
+    background: linear-gradient(135deg, rgba(34, 211, 238, 0.15), rgba(14, 116, 144, 0.14));
   }
+  .btn-cyan:hover:not(:disabled) { border-color: rgba(34, 211, 238, 0.74); }
+
+  .btn-sm { padding: 6px 10px; font-size: 11.5px; border-radius: 8px; }
+  .btn-danger { border-color: rgba(248, 113, 113, 0.38); color: #fecaca; }
   .btn-danger:hover:not(:disabled) {
-    border-color: rgba(239, 68, 68, 0.7);
+    border-color: rgba(248, 113, 113, 0.72);
     background: rgba(127, 29, 29, 0.42);
   }
+  .btn-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-  /* Grid Cards */
-  .grid-4 {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 11px;
-  }
-
-  .grid-2 {
-    display: grid;
-    grid-template-columns: 1.15fr 1fr;
-    gap: 12px;
-  }
-
+  /* ---------- Cards & Tags ---------- */
   .card {
-    background: var(--card);
+    background: linear-gradient(180deg, rgba(14, 23, 43, 0.82), rgba(9, 16, 31, 0.86));
     border: 1px solid var(--border);
-    border-radius: 14px;
+    border-radius: 16px;
     padding: 13px 15px;
-    transition: border-color 0.16s ease, background 0.16s ease;
+    transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 8px 22px rgba(0, 0, 0, 0.16);
+    min-width: 0;
   }
-
-  .card:hover {
-    border-color: rgba(148, 163, 184, 0.28);
+  .card:hover { border-color: rgba(148, 163, 184, 0.26); }
+  .card.clickable { cursor: pointer; }
+  .card.clickable:hover {
+    border-color: rgba(56, 189, 248, 0.45);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 10px 26px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(56, 189, 248, 0.1);
   }
+  .card.clickable:active { transform: translateY(1px); }
+  .card.lane-disabled { opacity: 0.62; }
+  .card.lane-disabled:hover { border-color: var(--border); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 8px 22px rgba(0, 0, 0, 0.16); }
 
   .stat-label {
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 10.5px;
+    font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.65px;
+    letter-spacing: 0.75px;
     color: var(--muted);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    min-height: 20px;
   }
+  .stat-label > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .stat-value {
-    margin-top: 7px;
+    margin-top: 8px;
     font-family: var(--mono);
-    font-size: 13.5px;
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.2px;
     color: #f8fafc;
     white-space: nowrap;
     overflow: hidden;
@@ -256,86 +308,250 @@
   }
 
   .stat-sub {
-    margin-top: 5px;
+    margin-top: 6px;
     font-size: 11.5px;
     color: var(--dim);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    min-width: 0;
+    min-height: 20px;
+  }
+  .stat-sub > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .tag {
+    display: inline-flex;
+    align-items: center;
     font-size: 10.5px;
-    font-weight: 600;
+    font-weight: 700;
     padding: 2px 7px;
     border-radius: 6px;
     border: 1px solid var(--border);
     background: rgba(15, 23, 42, 0.9);
+    color: var(--muted);
+    white-space: nowrap;
+    line-height: 1.45;
+    flex-shrink: 0;
   }
-  .tag.ok { color: #6ee7b7; border-color: rgba(16,185,129,0.4); background: rgba(6,78,59,0.35); }
-  .tag.warn { color: #fde68a; border-color: rgba(245,158,11,0.4); background: rgba(120,53,15,0.3); }
-  .tag.bad { color: #fca5a5; border-color: rgba(239,68,68,0.4); background: rgba(127,29,29,0.3); }
+  .tag.ok { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.4); background: rgba(6, 78, 59, 0.34); }
+  .tag.warn { color: #fde68a; border-color: rgba(245, 158, 11, 0.4); background: rgba(120, 53, 15, 0.3); }
+  .tag.bad { color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); background: rgba(127, 29, 29, 0.3); }
+  .tag.dim { color: var(--dim); border-color: var(--border); background: rgba(15, 23, 42, 0.6); }
 
-  /* Controls Section */
-  .section-head {
-    font-size: 12px;
-    font-weight: 700;
+  /* ---------- Mode Bar ---------- */
+  .mode-bar-card {
+    background: linear-gradient(135deg, rgba(17, 29, 53, 0.86), rgba(8, 14, 28, 0.9));
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 10px 30px rgba(0, 0, 0, 0.18);
+  }
+  .mode-bar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .mode-bar-title { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .eyebrow {
+    font-size: 10.5px;
+    font-weight: 750;
+    letter-spacing: 0.9px;
+    color: var(--dim);
     text-transform: uppercase;
-    letter-spacing: 0.7px;
+  }
+  .mode-desc {
+    font-size: 11.5px;
+    color: var(--muted);
+    max-width: 62%;
+    text-align: right;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mode-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 9px;
+  }
+  .mode-tab {
+    background: rgba(8, 14, 27, 0.72);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 12px;
+    padding: 9px 12px 10px;
+    font-size: 12.5px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, color 0.16s ease;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    text-align: left;
+    line-height: 1.25;
+    position: relative;
+  }
+  .mode-tab:hover {
+    color: var(--text);
+    border-color: rgba(56, 189, 248, 0.4);
+    background: rgba(15, 25, 46, 0.88);
+    transform: translateY(-1px);
+  }
+  .mode-tab.active {
+    background: linear-gradient(135deg, rgba(34, 211, 238, 0.18), rgba(167, 139, 250, 0.17));
+    border-color: rgba(56, 189, 248, 0.72);
+    color: #fff;
+    box-shadow: 0 0 18px rgba(34, 211, 238, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  .mode-tab-title { font-size: 12.5px; font-weight: 700; }
+  .mode-tab-sub { font-size: 10.5px; font-weight: 500; color: var(--dim); letter-spacing: 0.1px; }
+  .mode-tab.active .mode-tab-sub { color: #bae6fd; }
+
+  .mode-subpanel { border-top: 1px solid var(--border); padding-top: 11px; }
+  .subpanel-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .subpanel-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    font-family: var(--mono);
+    color: var(--muted);
+    flex: 1;
+    min-width: 220px;
+  }
+  .subpanel-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex-shrink: 0; }
+  .subpanel-dot.ok { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+  .subpanel-dot.bad { background: var(--red); box-shadow: 0 0 8px rgba(248, 113, 113, 0.6); }
+  .subpanel-dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(251, 191, 36, 0.6); }
+  .subpanel-dot.spin { background: var(--cyan); box-shadow: 0 0 8px var(--cyan); animation: pulse 0.8s infinite; }
+
+  .scope-hint { font-size: 11.5px; color: var(--muted); flex: 1; min-width: 240px; }
+  .scope-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tor-exit-box {
+    margin-top: 9px;
+    padding: 8px 11px;
+    border: 1px dashed rgba(148, 163, 184, 0.22);
+    border-radius: 10px;
+    background: rgba(5, 10, 20, 0.55);
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .tor-exit-label { color: var(--cyan); font-weight: 700; letter-spacing: 0.5px; flex-shrink: 0; }
+  #torExitText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+  .input-sm, .select-sm, .edge-select {
+    background: rgba(7, 12, 24, 0.92);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 7px 10px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    min-width: 0;
+  }
+  .input-sm::placeholder { color: var(--dim); }
+  .input-sm:focus, .select-sm:focus, .edge-select:focus {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.12);
+  }
+  .edge-select { max-width: 200px; padding: 5px 8px; }
+  .edge-select:hover:not(:disabled) { border-color: var(--cyan); }
+  select:disabled, input:disabled, button:disabled { cursor: not-allowed; }
+  .edge-select:disabled { opacity: 0.45; }
+  .pool-status { margin-top: 7px; font-size: 11px; color: var(--dim); font-family: var(--mono); }
+  .clean-ping-result {
+    margin-top: 9px;
+    color: var(--cyan);
+    font-family: var(--mono);
+    font-size: 11px;
+    max-height: 110px;
+    overflow-y: auto;
+    background: rgba(3, 7, 15, 0.56);
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid rgba(34, 211, 238, 0.16);
+    white-space: pre-wrap;
+    line-height: 1.55;
+    user-select: text;
+  }
+
+  /* ---------- Hero & Grids ---------- */
+  .hero-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+    gap: 10px;
+  }
+  .hero-actions .btn { min-height: 44px; padding: 10px 12px; }
+
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; }
+  .grid-2 { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); gap: 12px; align-items: stretch; }
+  .grid-2 > .card { display: flex; flex-direction: column; }
+
+  /* ---------- Controls ---------- */
+  .section-head {
+    font-size: 11px;
+    font-weight: 750;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
     color: var(--muted);
     margin-bottom: 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-  }
-
-  .control-list {
-    display: flex;
-    flex-direction: column;
     gap: 8px;
+    flex-wrap: wrap;
   }
-
+  .control-list { display: flex; flex-direction: column; gap: 7px; }
   .ctrl-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 9px 11px;
-    border-radius: 10px;
+    padding: 8px 10px 8px 12px;
+    border-radius: 11px;
     border: 1px solid rgba(148, 163, 184, 0.1);
-    background: rgba(9, 14, 26, 0.65);
+    background: rgba(7, 12, 24, 0.62);
     transition: border-color 0.15s ease, background 0.15s ease;
   }
-  .ctrl-row:hover {
-    border-color: var(--border-glow);
-    background: rgba(15, 23, 42, 0.85);
-  }
-
+  .ctrl-row:hover { border-color: rgba(56, 189, 248, 0.3); background: rgba(12, 21, 40, 0.82); }
   .ctrl-info { min-width: 0; }
-  .ctrl-title {
-    font-size: 13px;
-    font-weight: 600;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-  }
+  .ctrl-title { font-size: 12.5px; font-weight: 650; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .ctrl-desc {
-    font-size: 11.5px;
-    color: var(--muted);
+    font-size: 11px;
+    color: var(--dim);
     margin-top: 2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  /* Toggle Switch */
-  .switch {
-    position: relative;
-    width: 42px;
-    height: 23px;
-    flex-shrink: 0;
-  }
+  .switch { position: relative; width: 42px; height: 23px; flex-shrink: 0; }
   .switch input { opacity: 0; width: 0; height: 0; }
   .slider {
     position: absolute;
@@ -354,200 +570,70 @@
     left: 2px;
     top: 2px;
     border-radius: 50%;
-    background: #e2e8f0;
+    background: #cbd5e1;
     transition: 0.2s;
   }
-  .switch input:checked + .slider {
-    background: rgba(16, 185, 129, 0.38);
-    border-color: rgba(16, 185, 129, 0.8);
-  }
+  .switch input:checked + .slider { background: rgba(16, 185, 129, 0.36); border-color: rgba(52, 211, 153, 0.75); }
   .switch input:checked + .slider::before {
     transform: translateX(19px);
-    background: #34d399;
-    box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+    background: #6ee7b7;
+    box-shadow: 0 0 9px rgba(52, 211, 153, 0.75);
   }
   .switch input:disabled + .slider { opacity: 0.45; cursor: wait; }
 
-  /* Select dropdown */
-  select.edge-select {
-    background: rgba(9, 14, 26, 0.9);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 5px 8px;
-    font-family: var(--mono);
-    font-size: 11.5px;
-    outline: none;
-    max-width: 195px;
-  }
-  select.edge-select:hover, select.edge-select:focus {
-    border-color: var(--cyan);
-  }
-
-  /* Mode Bar & Multi-Egress */
-  .mode-bar-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    backdrop-filter: blur(12px);
-    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
-  }
-  .mode-bar-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .mode-tabs {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
-  }
-  .mode-tab {
-    background: rgba(9, 14, 26, 0.7);
-    border: 1px solid var(--border);
-    color: var(--muted);
-    border-radius: 10px;
-    padding: 8px 12px;
-    font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.16s ease;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-  }
-  .mode-tab:hover {
-    color: var(--text);
-    border-color: rgba(56, 189, 248, 0.35);
-    background: rgba(15, 23, 42, 0.85);
-  }
-  .mode-tab.active {
-    background: linear-gradient(135deg, rgba(34,211,238,0.18), rgba(167,139,250,0.16));
-    border-color: var(--cyan);
-    color: #fff;
-    box-shadow: 0 0 14px rgba(34, 211, 238, 0.22);
-  }
-  .mode-subpanel {
-    border-top: 1px solid var(--border);
-    padding-top: 10px;
-  }
-  .subpanel-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .subpanel-info {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 11.5px;
-    font-family: var(--mono);
-    color: var(--muted);
-    flex: 1;
-  }
-  .subpanel-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--dim);
-  }
-  .subpanel-dot.ok {
-    background: var(--green);
-    box-shadow: 0 0 8px var(--green);
-  }
-  .subpanel-dot.bad {
-    background: var(--red);
-  }
-  .input-sm, .select-sm {
-    background: rgba(9, 14, 26, 0.9);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 6px 10px;
-    font-family: var(--mono);
-    font-size: 11.5px;
-    outline: none;
-    transition: border-color 0.15s;
-  }
-  .input-sm:focus, .select-sm:focus {
-    border-color: var(--cyan);
-  }
-
-  /* Logs Panel */
-  .logs-card {
-    display: flex;
-    flex-direction: column;
-    min-height: 215px;
-  }
-  .tabs {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
+  /* ---------- Logs ---------- */
+  .logs-card { min-height: 230px; }
+  .tabs { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .tab {
     padding: 5px 10px;
     border-radius: 8px;
-    font-size: 11.5px;
-    font-weight: 600;
+    font-size: 11px;
+    font-weight: 650;
     color: var(--muted);
-    background: rgba(9, 14, 26, 0.6);
+    background: rgba(7, 12, 24, 0.6);
     border: 1px solid transparent;
     cursor: pointer;
     transition: all 0.15s ease;
+    font-family: var(--sans);
   }
   .tab:hover { color: var(--text); border-color: var(--border); }
-  .tab.active {
-    color: #e0f2fe;
-    background: rgba(34, 211, 238, 0.14);
-    border-color: rgba(34, 211, 238, 0.4);
-  }
-
+  .tab.active { color: #e0f2fe; background: rgba(34, 211, 238, 0.14); border-color: rgba(34, 211, 238, 0.4); }
   .log-box {
     margin-top: 9px;
     flex: 1;
-    min-height: 155px;
-    max-height: 220px;
+    min-height: 150px;
+    max-height: 240px;
     overflow-y: auto;
-    background: rgba(4, 7, 14, 0.88);
+    background: rgba(3, 6, 13, 0.88);
     border: 1px solid rgba(148, 163, 184, 0.12);
-    border-radius: 10px;
-    padding: 9px 11px;
+    border-radius: 11px;
+    padding: 10px 12px;
     font-family: var(--mono);
-    font-size: 11.5px;
-    line-height: 1.5;
+    font-size: 11px;
+    line-height: 1.55;
     color: #cbd5e1;
     user-select: text;
     white-space: pre-wrap;
     word-break: break-word;
   }
-  .log-box::-webkit-scrollbar { width: 6px; }
-  .log-box::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.2); border-radius: 999px; }
 
-  /* Lifecycle / Footer Actions */
+  /* ---------- Lifecycle & Footer ---------- */
   .lifecycle-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
+    padding: 10px 14px;
   }
-  .btn-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-
-  /* Bottom Pinned Feature Inspector */
+  .topbar, .main, .inspector { position: relative; z-index: 1; }
   .inspector {
+    z-index: 2;
     flex-shrink: 0;
     border-top: 1px solid var(--border);
-    background: rgba(6, 10, 19, 0.94);
-    backdrop-filter: blur(12px);
+    background: rgba(5, 8, 16, 0.92);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
     padding: 9px 22px;
     display: flex;
     align-items: center;
@@ -555,54 +641,41 @@
     gap: 14px;
     min-height: 46px;
   }
-  .insp-left {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-  }
+  .insp-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
   .insp-tag {
-    font-size: 10.5px;
-    font-weight: 700;
+    font-size: 10px;
+    font-weight: 750;
     text-transform: uppercase;
-    letter-spacing: 0.6px;
+    letter-spacing: 0.65px;
     padding: 3px 8px;
     border-radius: 6px;
-    background: rgba(34, 211, 238, 0.14);
-    border: 1px solid rgba(34, 211, 238, 0.35);
+    background: rgba(34, 211, 238, 0.12);
+    border: 1px solid rgba(34, 211, 238, 0.32);
     color: var(--cyan);
     flex-shrink: 0;
   }
-  .insp-title {
-    font-size: 12.5px;
-    font-weight: 700;
-    color: #f1f5f9;
-    flex-shrink: 0;
-  }
+  .insp-title { font-size: 12px; font-weight: 700; color: #f1f5f9; flex-shrink: 0; white-space: nowrap; }
   .insp-body {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
   }
-  .insp-credit {
-    font-size: 11.5px;
-    color: var(--dim);
-    flex-shrink: 0;
-  }
-  .insp-credit strong { color: var(--violet); }
+  .insp-credit { font-size: 11.5px; color: var(--dim); flex-shrink: 0; white-space: nowrap; }
+  .insp-credit strong { color: #c4b5fd; font-weight: 700; }
 
-  /* Floating Hover Tooltip */
+  /* ---------- Tooltip, Toast, Modal ---------- */
   .float-tip {
     position: fixed;
     z-index: 9999;
-    max-width: 310px;
+    max-width: 320px;
     padding: 10px 12px;
     border-radius: 11px;
-    background: rgba(8, 13, 25, 0.96);
-    border: 1px solid rgba(56, 189, 248, 0.45);
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.62);
+    background: rgba(6, 11, 22, 0.97);
+    border: 1px solid rgba(56, 189, 248, 0.42);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.64);
     pointer-events: none;
     opacity: 0;
     transform: translateY(4px);
@@ -610,9 +683,8 @@
   }
   .float-tip.show { opacity: 1; transform: translateY(0); }
   .float-tip-title { font-size: 12px; font-weight: 700; color: var(--cyan); margin-bottom: 4px; }
-  .float-tip-body { font-size: 11.5px; line-height: 1.45; color: #cbd5e1; }
+  .float-tip-body { font-size: 11.5px; line-height: 1.5; color: #cbd5e1; }
 
-  /* Toast & Modal */
   .toast {
     position: fixed;
     right: 22px;
@@ -620,15 +692,16 @@
     z-index: 9998;
     padding: 10px 14px;
     border-radius: 10px;
-    background: rgba(15, 23, 42, 0.96);
-    border: 1px solid var(--cyan);
-    font-size: 12.5px;
+    background: rgba(12, 20, 38, 0.97);
+    border: 1px solid rgba(34, 211, 238, 0.65);
+    font-size: 12px;
     color: #f8fafc;
-    box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.52);
     opacity: 0;
     transform: translateY(8px);
     pointer-events: none;
     transition: all 0.2s ease;
+    max-width: 480px;
   }
   .toast.show { opacity: 1; transform: translateY(0); }
 
@@ -636,60 +709,79 @@
     position: fixed;
     inset: 0;
     z-index: 10000;
-    background: rgba(3, 6, 12, 0.72);
+    background: rgba(3, 6, 12, 0.74);
+    -webkit-backdrop-filter: blur(5px);
     backdrop-filter: blur(5px);
     display: none;
     place-items: center;
   }
   .modal-backdrop.show { display: grid; }
   .modal {
-    width: 440px;
+    width: 450px;
     max-width: 92vw;
-    background: #0d1526;
-    border: 1px solid rgba(56, 189, 248, 0.35);
-    border-radius: 14px;
-    padding: 18px 20px;
-    box-shadow: 0 22px 50px rgba(0,0,0,0.65);
+    background: #0c1627;
+    border: 1px solid rgba(56, 189, 248, 0.36);
+    border-radius: 16px;
+    padding: 19px 21px;
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.68);
   }
-  .modal h3 { font-size: 15px; margin-bottom: 8px; }
-  .modal p { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin-bottom: 16px; }
+  .modal h3 { font-size: 15px; margin-bottom: 8px; color: #f8fafc; }
+  .modal p { font-size: 12.5px; color: var(--muted); line-height: 1.55; margin-bottom: 17px; white-space: pre-line; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 9px; }
+
+  @media (max-height: 720px) {
+    .main { gap: 10px; padding-top: 12px; padding-bottom: 10px; }
+    .brand-sub { display: none; }
+    .log-box { min-height: 120px; max-height: 180px; }
+  }
+  @media (max-width: 1060px) {
+    .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .mode-desc { max-width: 100%; text-align: left; }
+  }
+  @media (max-width: 940px) {
+    .grid-2 { grid-template-columns: 1fr; }
+    .mode-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .brand-sub { max-width: 360px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+
 </style>
 </head>
 <body>
-
   <!-- Top Header -->
   <header class="topbar">
     <div class="brand"
-         data-tip-title="Opencode Unlimited — Made by Avatar"
-         data-tip-body="Native Windows controller for Cloudflare WARP IPv6 identity rotation, fail-closed edge pinning, and quota-wall auto-healing across both OpenCode Desktop and OpenCode CLI.">
+         data-tip-title="Opencode Unlimited — made by cluWu"
+         data-tip-body="Native Windows multi-egress controller: Cloudflare WARP IPv6 /64 rotation, Tor circuit routing, custom SOCKS5/HTTP proxy pools, clean endpoints, and quota-wall auto-healing across OpenCode Desktop and CLI.">
       <div class="logo-box">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
-          <path d="M12 3L4.5 20H8.2L12 11.2L15.8 20H19.5L12 3Z" fill="#e0f2fe"/>
-          <circle cx="12" cy="14.5" r="2.2" fill="#22d3ee"/>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 2.6 4.4 6.8v7c0 4.3 3.1 7.2 7.6 9.1 4.5-1.9 7.6-4.8 7.6-9.1v-7L12 2.6Z" stroke="#7dd3fc" stroke-width="1.4" fill="rgba(34,211,238,0.12)"/>
+          <path d="M12.9 6.6 8.2 13.1h3.1l-.9 4.6 4.8-6.7h-3.1l.8-4.4Z" fill="#e0f2fe"/>
         </svg>
       </div>
-      <div>
+      <div style="min-width:0;">
         <div class="brand-title">
           OPENCODE UNLIMITED
-          <span class="avatar-badge">made by Avatar</span>
-          <span class="tag ok" style="font-size:10px;font-weight:700;padding:2px 7px;margin-left:6px;">v2.4.0</span>
+          <span class="avatar-badge">made by cluWu</span>
+          <span class="tag ok" style="font-size:10px;font-weight:700;padding:2px 7px;">v2.4.0</span>
         </div>
-        <div class="brand-sub">WARP IPv6 /64 Rotator &bull; Cloudflare Edge Pinner &bull; Fail-Closed Windows Lane</div>
+        <div class="brand-sub">Multi-egress control center • WARP IPv6 /64 • Tor circuits • Custom proxy pools • Clean endpoints</div>
       </div>
     </div>
 
     <div class="top-right">
       <div id="overallPill" class="status-pill"
-           data-tip-title="Protection & Tunnel Status"
-           data-tip-body="Live overall state. Green means WARP is connected in TUN mode with a Cloudflare IPv6 /64 and the fail-closed proxy is active so your home IP never leaks.">
+           data-tip-title="Protection &amp; Tunnel Status"
+           data-tip-body="Live overall state for the active egress lane. Green means the route is verified with fail-closed protection active.">
         <span id="overallDot" class="dot"></span>
         <span id="overallText">Checking...</span>
       </div>
-      <button id="btnRefresh" class="btn btn-sm"
+      <button id="btnRefresh" class="btn btn-sm btn-cyan"
               data-tip-title="Force Live Refresh"
-              data-tip-body="Immediately polls WARP status, queries external IPv6 egress via api64.ipify.org, refreshes opencode.ai edge pool, and updates all logs.">
-        Refresh
+              data-tip-body="Immediately re-polls the active egress lane, verifies the exit identity, refreshes logs, and updates every card.">
+        ↻ Refresh
       </button>
     </div>
   </header>
@@ -700,51 +792,53 @@
     <!-- Egress Mode Selector -->
     <section class="mode-bar-card">
       <div class="mode-bar-header">
-        <div style="display:flex;align-items:center;gap:8px;">
-          <span style="font-size:11px;font-weight:700;letter-spacing:0.8px;color:var(--dim);">NETWORK EGRESS ROUTING</span>
+        <div class="mode-bar-title">
+          <span class="eyebrow">Network Egress Routing</span>
           <span id="modeActiveBadge" class="tag ok">⚡ WARP IPv6</span>
         </div>
-        <div style="font-size:11px;color:var(--dim);" id="modeDesc">Direct socket-bound Cloudflare WARP /64 subnets</div>
+        <div class="mode-desc" id="modeDesc">App-Only: only OpenCode routes via WARP SOCKS5 on 127.0.0.1:40000</div>
       </div>
-      <div class="mode-tabs">
-        <button class="mode-tab active" id="tabModeWarp" data-mode="warp"
-                data-tip-title="Cloudflare WARP Mode (Default)"
-                data-tip-body="Routes opencode.ai through local CloudflareWARP WinTun adapter, rotating /64 IPv6 subnets automatically on quota limit.">
-          ⚡ WARP (IPv6)
+
+      <div class="mode-tabs" role="tablist" aria-label="Egress mode">
+        <button class="mode-tab active" id="tabModeWarp" data-mode="warp" role="tab" aria-selected="true"
+                data-tip-title="Cloudflare WARP Mode"
+                data-tip-body="Route OpenCode through Cloudflare WARP IPv6 and rotate /64 subnets automatically. Switch between App-Only SOCKS5 or full system TUN below.">
+          <span class="mode-tab-title">⚡ WARP IPv6</span>
+          <span class="mode-tab-sub">Cloudflare /64 tunnel</span>
         </button>
-        <button class="mode-tab" id="tabModeTor" data-mode="tor"
+        <button class="mode-tab" id="tabModeTor" data-mode="tor" role="tab" aria-selected="false"
                 data-tip-title="Tor Network Mode"
-                data-tip-body="Routes opencode.ai traffic through Tor SOCKS5 (port 9050/9150). Provides unlimited global exit nodes for users in regions where WARP is blocked (Russia, Iran, etc.).">
-          🧅 Tor Network
+                data-tip-body="Route OpenCode through Tor SOCKS5 (ports 9050/9150). A managed Tor daemon is started and health-checked automatically when needed, and every exit IP check is verified through Tor — never directly.">
+          <span class="mode-tab-title">🧅 Tor Network</span>
+          <span class="mode-tab-sub">SOCKS5 exit circuits</span>
         </button>
-        <button class="mode-tab" id="tabModeCustom" data-mode="custom"
+        <button class="mode-tab" id="tabModeCustom" data-mode="custom" role="tab" aria-selected="false"
                 data-tip-title="Custom Proxy Mode"
-                data-tip-body="Route through your own SOCKS5 or HTTP proxy (e.g. Clash, V2Ray, Xray, SingBox, Shadowsocks on 127.0.0.1:10808 or remote).">
-          🌐 Custom Proxy
+                data-tip-body="Route OpenCode through your own SOCKS5 or HTTP proxy (Clash, V2Ray, Xray, SingBox, Shadowsocks, etc.). Add multiple comma-separated nodes for automatic round-robin cycling.">
+          <span class="mode-tab-title">🌐 Custom Proxy</span>
+          <span class="mode-tab-sub">SOCKS5 / HTTP pool</span>
         </button>
-        <button class="mode-tab" id="tabModeClean" data-mode="clean"
+        <button class="mode-tab" id="tabModeClean" data-mode="clean" role="tab" aria-selected="false"
                 data-tip-title="Clean WARP Endpoint Selector"
-                data-tip-body="In regions where Cloudflare WARP default IP (162.159.192.1) is blocked by ISPs, switch WARP's WireGuard tunnel endpoint to an unblocked clean IP.">
-          🛡️ Clean Endpoint
+                data-tip-body="For regions where the default Cloudflare WARP endpoint is blocked, switch WARP's WireGuard tunnel to an unblocked clean endpoint and use the WARP lane.">
+          <span class="mode-tab-title">🛡️ Clean Endpoint</span>
+          <span class="mode-tab-sub">Unblocked WARP nodes</span>
         </button>
       </div>
 
-      <!-- WARP Sub-panel (Routing Scope Selection) -->
+      <!-- WARP Sub-panel -->
       <div id="panelWarp" class="mode-subpanel" style="display:block;">
-        <div class="subpanel-row" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-          <div style="font-size:12px;color:var(--text);display:flex;align-items:center;gap:6px;">
-            <span style="font-weight:600;">Scope:</span>
-            <span style="font-size:11px;color:var(--dim);" id="warpScopeHint">App-Only: Only OpenCode uses WARP (Discord, games &amp; browsers run on normal internet)</span>
-          </div>
-          <div style="display:flex;gap:6px;">
+        <div class="subpanel-row">
+          <div class="scope-hint" id="warpScopeHint">App-Only: only OpenCode uses WARP — Discord, games &amp; browsers stay on your normal internet.</div>
+          <div class="scope-buttons">
             <button id="btnScopeIsolated" class="btn btn-sm btn-primary"
                     data-tip-title="App-Only Isolated Mode (Recommended)"
-                    data-tip-body="Only OpenCode traffic routes through WARP (port 40000 SOCKS5). Your PC's normal games, Discord, and browsing stay on your direct home internet with zero lag and zero drops during rotation.">
+                    data-tip-body="Only OpenCode traffic routes through WARP's local SOCKS5 proxy on 127.0.0.1:40000. Games, Discord, browsers and the rest of Windows stay on your direct connection.">
               🎯 App-Only (Isolated)
             </button>
             <button id="btnScopeTun" class="btn btn-sm"
                     data-tip-title="Full System TUN Mode"
-                    data-tip-body="Routes all Windows traffic through the CloudflareWARP virtual network adapter. Useful if you need a full system VPN.">
+                    data-tip-body="Routes all Windows traffic through the CloudflareWARP virtual adapter. Use when you want a full-system VPN.">
               🌐 Full System TUN
             </button>
           </div>
@@ -758,109 +852,149 @@
             <span class="subpanel-dot" id="torStatusDot"></span>
             <span id="torStatusText">Detecting Tor...</span>
           </div>
-          <div style="display:flex;gap:8px;">
+          <div class="btn-group">
             <button id="btnTorRotate" class="btn btn-sm btn-hop"
                     data-tip-title="Rotate Tor Circuit"
-                    data-tip-body="Sends NEWNYM signal to Tor control port to immediately get a brand-new exit node IP for OpenCode.">
+                    data-tip-body="Sends NEWNYM to the Tor control port and verifies the exit IP changes. Falls back to restarting managed Tor only if circuit rotation cannot be confirmed.">
               🔄 New Exit Identity
             </button>
             <button id="btnTorToggleService" class="btn btn-sm"
-                    data-tip-title="Start / Stop Built-in Tor"
-                    data-tip-body="Starts or stops the headless Tor background daemon.">
-              ▶ Start Tor Daemon
+                    data-tip-title="Start / Stop Managed Tor"
+                    data-tip-body="Starts or stops the portable Tor daemon managed by Opencode Unlimited. An external Tor on 9050 is detected and used automatically.">
+              ▶ Start Managed Tor
             </button>
           </div>
+        </div>
+        <div class="tor-exit-box">
+          <span class="tor-exit-label">EXIT</span>
+          <span id="torExitText">Waiting for Tor status...</span>
         </div>
       </div>
 
       <!-- Custom Proxy Sub-panel -->
       <div id="panelCustom" class="mode-subpanel" style="display:none;">
-        <div class="subpanel-row" style="flex-wrap:wrap;gap:8px;">
-          <select id="selProxyType" class="select-sm" style="width:105px;">
+        <div class="subpanel-row">
+          <select id="selProxyType" class="select-sm" style="width:105px;" aria-label="Proxy type">
             <option value="socks5">SOCKS5</option>
             <option value="http">HTTP</option>
           </select>
-          <input type="text" id="txtProxyAddr" class="input-sm" placeholder="127.0.0.1:10808 (or multiple: 1.1.1.1:1080, 2.2.2.2:1080)" style="flex:1;min-width:240px;" />
-          <button id="btnSaveCustomProxy" class="btn btn-sm btn-primary">Apply &amp; Route</button>
-          <button id="btnRotateCustomProxy" class="btn btn-sm btn-hop" data-tip-title="Cycle Next Proxy Node" data-tip-body="Immediately switch to the next proxy node in your multi-proxy pool.">🔄 Next Node</button>
+          <input type="text" id="txtProxyAddr" class="input-sm"
+                 placeholder="127.0.0.1:10808 (or pool: 1.1.1.1:1080, 2.2.2.2:1080)"
+                 style="flex:1;min-width:230px;" aria-label="Proxy address" />
+          <button id="btnSaveCustomProxy" class="btn btn-sm btn-primary"
+                  data-tip-title="Apply Custom Proxy"
+                  data-tip-body="Saves the proxy address and routes the local service proxy through your SOCKS5 or HTTP node.">
+            Apply &amp; Route
+          </button>
+          <button id="btnRotateCustomProxy" class="btn btn-sm btn-hop"
+                  data-tip-title="Cycle Next Proxy Node"
+                  data-tip-body="Immediately switches to the next node in your comma-separated proxy pool.">
+            🔄 Next Node
+          </button>
         </div>
-        <div id="customPoolStatus" class="stat-sub" style="margin-top:4px;font-size:11px;color:var(--dim);"></div>
+        <div id="customPoolStatus" class="pool-status">Single proxy mode. Paste multiple comma-separated proxies to enable auto-cycling.</div>
       </div>
 
       <!-- Clean Endpoint Sub-panel -->
       <div id="panelClean" class="mode-subpanel" style="display:none;">
         <div class="subpanel-row">
-          <select id="selCleanEndpoint" class="select-sm" style="flex:1;">
+          <select id="selCleanEndpoint" class="select-sm" style="flex:1;min-width:190px;" aria-label="Clean endpoint">
             <option value="">Loading Clean Endpoints...</option>
           </select>
-          <button id="btnTestCleanPing" class="btn btn-sm">⚡ Ping Test</button>
-          <button id="btnApplyCleanEndpoint" class="btn btn-sm btn-primary">Apply Endpoint</button>
-          <button id="btnAutoHealEndpoint" class="btn btn-sm" style="border-color:var(--emerald);color:var(--emerald);">⚡ Auto-Heal (Fastest)</button>
-          <button id="btnResetCleanEndpoint" class="btn btn-sm btn-danger">Reset Default</button>
+          <button id="btnApplyCleanEndpoint" class="btn btn-sm btn-primary"
+                  data-tip-title="Apply Clean Endpoint"
+                  data-tip-body="Pins WARP's WireGuard tunnel to the selected clean Cloudflare endpoint.">
+            Apply Endpoint
+          </button>
+          <button id="btnTestCleanPing" class="btn btn-sm"
+                  data-tip-title="Ping Test Clean Endpoints"
+                  data-tip-body="Probes the public clean endpoints in parallel and reports latency or timeout.">
+            ⚡ Ping Test
+          </button>
+          <button id="btnAutoHealEndpoint" class="btn btn-sm btn-hop"
+                  data-tip-title="Auto-Heal Endpoint (Fastest)"
+                  data-tip-body="Automatically tests endpoints and applies the fastest reachable clean endpoint.">
+            ⚡ Auto-Heal (Fastest)
+          </button>
+          <button id="btnResetCleanEndpoint" class="btn btn-sm btn-danger"
+                  data-tip-title="Reset Endpoint to Default"
+                  data-tip-body="Removes the endpoint override and restores Cloudflare WARP's default endpoint.">
+            Reset Default
+          </button>
         </div>
-        <div id="cleanPingResult" class="stat-sub" style="margin-top:6px;color:var(--cyan);font-family:var(--mono);font-size:11px;max-height:110px;overflow-y:auto;background:rgba(0,0,0,0.3);padding:6px 8px;border-radius:4px;border:1px solid rgba(0,255,255,0.15);display:none;"></div>
+        <div id="cleanPingResult" class="clean-ping-result" style="display:none;"></div>
       </div>
     </section>
 
-    <!-- Primary Launch & Rotation Row -->
+    <!-- Hero Actions -->
     <section class="hero-actions">
       <button id="btnLaunchDesktop" class="btn btn-primary"
               data-tip-title="Launch OpenCode Desktop (OpenCode.exe)"
-              data-tip-body="Opens the OpenCode Desktop GUI app wired to 127.0.0.1:41987. All 5 projects, 36+ existing chats, and ongoing sessions load normally from opencode.db.">
-        Launch OpenCode Desktop
+              data-tip-body="Opens the OpenCode Desktop GUI wired to the local service proxy on 127.0.0.1:41987. Projects, chats and sessions load normally from opencode.db.">
+        🖥 Launch Desktop
       </button>
       <button id="btnLaunchCli" class="btn btn-primary"
               data-tip-title="Launch OpenCode CLI (Zen Lane)"
-              data-tip-body="Opens a fresh terminal running OpenCode CLI in --standalone mode with its own per-launch IPv6 proxy and random Cloudflare edge.">
-        Launch OpenCode CLI
+              data-tip-body="Opens a fresh terminal running OpenCode CLI in --standalone mode through the active egress lane.">
+        ⌨ Launch OpenCode CLI
       </button>
       <button id="btnHop" class="btn btn-hop"
-              data-tip-title="Zen Hop — Rotate /64 Identity Now"
-              data-tip-body="Pauses warp-keeper safely, deletes your current Cloudflare WARP registration, registers a fresh device key, reconnects TUN mode, and assigns a brand-new IPv6 /64 + Cloudflare edge (~12s).">
-        Rotate /64 Now (Hop)
+              data-tip-title="Rotate /64 Identity Now (Hop)"
+              data-tip-body="Pauses the keeper safely, obtains a fresh WARP registration/endpoint, reconnects, and assigns a new IPv6 /64 exit bucket for OpenCode.">
+        ⚡ Rotate /64 Now (Hop)
       </button>
       <button id="btnWarpToggle" class="btn"
               data-tip-title="Connect / Disconnect Cloudflare WARP"
-              data-tip-body="Toggles the Cloudflare WARP TUN tunnel directly. Note: while disconnected, OpenCode requests fail closed (503) instead of exposing your home ISP IP.">
+              data-tip-body="Toggles the Cloudflare WARP tunnel in the configured scope. While disconnected, the proxy fails closed instead of exposing your real IP.">
         Connect WARP
       </button>
-      <button id="btnDeepReset" class="btn" style="border-color:var(--amber);color:var(--amber);"
+      <button id="btnRepairWarp" class="btn btn-hop"
+              data-tip-title="Fix WARP / Reset Keys"
+              data-tip-body="Resets endpoint overrides, rotates/purges stale WARP registration keys, and reconnects cleanly. Resolves MITM and 'Unable to reach destination' failures.">
+        🔧 Fix WARP (Reset Keys)
+      </button>
+      <button id="btnHeroTorRotate" class="btn btn-hop" hidden
+              data-tip-title="New Tor Exit Identity"
+              data-tip-body="Rotates the Tor circuit and verifies the new exit IP through SOCKS5.">
+        🧅 New Tor Exit Identity
+      </button>
+      <button id="btnHeroCustomNext" class="btn btn-hop" hidden
+              data-tip-title="Next Custom Proxy Node"
+              data-tip-body="Cycles to the next node in your custom proxy pool.">
+        🌐 Next Proxy Node
+      </button>
+      <button id="btnDeepReset" class="btn btn-warn"
               data-tip-title="Deep Reset Identity"
-              data-tip-body="Clears transient cache, resets WARP keys, clears blacklist, and immediately rotates your IP. Chat sessions are 100% preserved.">
+              data-tip-body="Clears transient client caches, resets the /64 blacklist and edge override, then rotates identity in the active lane. Chat sessions are preserved.">
         ⚡ Deep Reset
       </button>
-      <button id="btnRepairWarp" class="btn" style="border-color:var(--emerald);color:var(--emerald);"
-              data-tip-title="Fix WARP / Clear MITM Block"
-              data-tip-body="Resets endpoint overrides, purges stale cryptographic registration keys, and reconnects cleanly. Resolves CF_HAPPY_EYEBALLS_MITM_FAILURE and 'Unable to reach destination' blocks.">
-        ⚡ Fix WARP (Reset Keys)
-      </button>
-      <button id="btnFixService" class="btn" style="border-color:var(--cyan);color:var(--cyan);"
-              data-tip-title="Fix OpenCode Port / Daemon"
-              data-tip-body="Kills orphaned background opencode-cli processes holding dead ports (e.g. 42914 IPC conflict) and cleans up the daemon state.">
-        ⚡ Fix Port Conflict
+      <button id="btnFixService" class="btn btn-cyan"
+              data-tip-title="Fix OpenCode Service Ports"
+              data-tip-body="Terminates stuck opencode-cli sidecar daemons holding dead IPC ports and restarts the Desktop service cleanly.">
+        🛠 Fix Service Ports
       </button>
     </section>
 
     <!-- Live Telemetry Cards -->
     <section class="grid-4">
-      <div class="card" id="cardEgress" style="cursor:pointer"
-           data-tip-title="External IPv6 Egress (/64 Bucket)"
-           data-tip-body="Your public IPv6 exit seen by opencode.ai. Free model limits are keyed to your /64 network block + Cloudflare edge. Click to copy full IPv6.">
+      <div class="card clickable" id="cardEgress" role="button" tabindex="0"
+           data-tip-title="External Egress Identity"
+           data-tip-body="The verified public egress for the active lane. Click to copy the relevant value.">
         <div class="stat-label">
-          <span>Public WARP /64</span>
+          <span id="egressLabel">Public WARP /64</span>
           <span id="egressTag" class="tag">...</span>
         </div>
         <div id="egressPrefix" class="stat-value">Checking...</div>
         <div class="stat-sub">
-          <span id="egressFull">Querying api64.ipify.org...</span>
+          <span id="egressFull">Querying egress identity...</span>
         </div>
       </div>
 
-      <div class="card" id="cardAdapter" style="cursor:pointer"
-           data-tip-title="CloudflareWARP Adapter IPv6"
-           data-tip-body="Local IPv6 address on the Windows CloudflareWARP WinTun interface. zen-proxy explicitly binds every socket to this IP so traffic physically cannot exit via Wi-Fi/Ethernet ISP.">
+      <div class="card clickable" id="cardAdapter" role="button" tabindex="0"
+           data-tip-title="Active Tunnel / Endpoint"
+           data-tip-body="The local tunnel, adapter, or proxy endpoint used by the active egress lane. Click to copy the relevant value.">
         <div class="stat-label">
-          <span>WARP Adapter IP</span>
+          <span id="adapterLabel">WARP Adapter IPv6</span>
           <span id="warpModeTag" class="tag">...</span>
         </div>
         <div id="adapterV6" class="stat-value">---</div>
@@ -869,35 +1003,38 @@
         </div>
       </div>
 
-      <div class="card"
+      <div class="card" id="cardEdge"
            data-tip-title="Pinned Cloudflare Edge (AAAA)"
-           data-tip-body="opencode.ai resolves to multiple Cloudflare IPv6 edge nodes. Pinning a random AAAA edge spreads load across buckets; re-roll anytime or pin a specific node.">
+           data-tip-body="opencode.ai resolves to multiple Cloudflare IPv6 edge nodes. Pin a specific AAAA edge or let the lane pick one at random per request.">
         <div class="stat-label">
           <span>Pinned Edge (AAAA)</span>
-          <button id="btnRerollEdge" class="btn btn-sm" style="padding:2px 7px;font-size:10.5px;"
-                  data-tip-title="Re-roll Cloudflare Edge"
-                  data-tip-body="Switches the active Desktop proxy (127.0.0.1:41987) to a different random opencode.ai IPv6 edge immediately without restarting OpenCode.">
-            Re-roll
-          </button>
+          <span style="display:flex;align-items:center;gap:6px;">
+            <span id="edgeTag" class="tag dim">...</span>
+            <button id="btnRerollEdge" class="btn btn-sm" style="padding:2px 7px;font-size:10.5px;"
+                    data-tip-title="Re-roll Cloudflare Edge"
+                    data-tip-body="Switches the active local service proxy to a different random opencode.ai IPv6 edge without restarting OpenCode.">
+              ↻ Re-roll
+            </button>
+          </span>
         </div>
         <div id="pinnedEdge" class="stat-value">Auto</div>
         <div class="stat-sub">
           <select id="edgeSelect" class="edge-select"
                   data-tip-title="Edge Selection Mode"
-                  data-tip-body="Choose 'Auto-Random' to rotate automatically per session/hop, or pin a specific IPv6 AAAA edge from the live DNS pool.">
+                  data-tip-body="Choose Auto-Random to rotate automatically per session/hop, or pin a specific IPv6 AAAA edge from the live DNS pool.">
             <option value="auto">Auto-Random Edge</option>
           </select>
         </div>
       </div>
 
       <div class="card"
-           data-tip-title="Auto-Rotation & Existing Data"
-           data-tip-body="Counts automatic & manual /64 rotations, blacklisted /64s (never reused up to 200), and your intact projects/sessions in opencode.db.">
+           data-tip-title="Auto-Rotation &amp; Existing Data"
+           data-tip-body="Counts automatic and manual hops, blacklisted /64 prefixes (never reused, up to 200), and your intact projects and chats in opencode.db.">
         <div class="stat-label">
           <span>Stats &amp; Saved Work</span>
           <span id="hopsTag" class="tag ok">0 hops</span>
         </div>
-        <div id="dbSummary" class="stat-value">0 projects &bull; 0 chats</div>
+        <div id="dbSummary" class="stat-value">0 projects • 0 chats</div>
         <div class="stat-sub">
           <span id="blacklistSummary">0 blacklisted /64s</span>
           <span id="lastHopText">Last hop: never</span>
@@ -915,11 +1052,11 @@
         </div>
         <div class="control-list">
           <div class="ctrl-row"
-               data-tip-title="WARP Keeper (Background Watchdog + Desktop Proxy)"
-               data-tip-body="Runs silently every 45s to enforce WARP TUN mode, auto-repair dead tunnels, and host the fail-closed Desktop/service proxy on 127.0.0.1:41987.">
+               data-tip-title="Keeper Worker (Background Watchdog + Service Proxy)"
+               data-tip-body="Runs silently every 45s to keep the active egress lane healthy (WARP repair, Tor daemon bootstrap, or lane checks) and hosts the local service proxy on 127.0.0.1:41987.">
             <div class="ctrl-info">
-              <div class="ctrl-title">WARP Keeper <span id="keeperTag" class="tag">...</span></div>
-              <div class="ctrl-desc">Enforces TUN mode &amp; hosts Desktop proxy (127.0.0.1:41987)</div>
+              <div class="ctrl-title">Keeper Worker <span id="keeperTag" class="tag">...</span></div>
+              <div class="ctrl-desc" id="descKeeper">Keeps the active lane healthy &amp; hosts service proxy (:41987)</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="chkKeeper" />
@@ -929,10 +1066,10 @@
 
           <div class="ctrl-row"
                data-tip-title="Zen Guard (Quota Wall Auto-Rotator)"
-               data-tip-body="Tails opencode.log every 10s by byte offset. When 'QuotaExceeded' appears, it blacklists the current /64 and rotates WARP automatically in ~12 seconds.">
+               data-tip-body="Tails opencode.log by byte offset. When a quota wall appears, it blacklists the current /64 (WARP) and rotates the active lane's identity automatically.">
             <div class="ctrl-info">
               <div class="ctrl-title">Zen Guard <span id="guardTag" class="tag">...</span></div>
-              <div class="ctrl-desc">Auto-detects QuotaExceeded in opencode.log &amp; rotates /64</div>
+              <div class="ctrl-desc" id="descGuard">Detects quota walls in opencode.log &amp; rotates the active lane</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="chkGuard" />
@@ -942,10 +1079,10 @@
 
           <div class="ctrl-row"
                data-tip-title="OpenCode Desktop Service Proxy (service.json)"
-               data-tip-body="Configures opencode's background server (serve --service, used by OpenCode.exe) to route through 127.0.0.1:41987 so opening the normal Desktop app is automatically protected.">
+               data-tip-body="Wires OpenCode's background service (used by OpenCode Desktop) to route through the local proxy bridge on 127.0.0.1:41987, so the Desktop app automatically follows the active egress mode.">
             <div class="ctrl-info">
               <div class="ctrl-title">Desktop App Proxy <span id="svcTag" class="tag">...</span></div>
-              <div class="ctrl-desc">Wires OpenCode.exe daemon via service.json</div>
+              <div class="ctrl-desc" id="descSvc">Wires OpenCode Desktop service via 127.0.0.1:41987</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="chkServiceProxy" />
@@ -955,10 +1092,10 @@
 
           <div class="ctrl-row"
                data-tip-title="Windows Firewall Kill-Switch (OUC_LEAKGUARD_CLI)"
-               data-tip-body="Blocks opencode-cli.exe from making direct outbound internet connections, forcing 100% of traffic through localhost zen-proxy -> WARP. Prompts UAC admin approval when toggled.">
+               data-tip-body="Blocks opencode-cli.exe from making direct outbound internet connections, forcing traffic through the local proxy. Prompts UAC admin approval when toggled.">
             <div class="ctrl-info">
               <div class="ctrl-title">Firewall Kill-Switch <span id="fwTag" class="tag">...</span></div>
-              <div class="ctrl-desc">OS-level rule blocking direct non-WARP CLI egress (UAC)</div>
+              <div class="ctrl-desc" id="descFirewall">OS-level rule blocking direct non-proxy CLI egress (UAC)</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="chkFirewall" />
@@ -968,10 +1105,10 @@
 
           <div class="ctrl-row"
                data-tip-title="Strict Fail-Closed Mode"
-               data-tip-body="When ON, proxy enforces strict fail-closed privacy (refuses connections if WARP is down). When OFF (Recommended), resilient fallback prevents 503 tunnel errors and keeps OpenCode responsive even if WARP drops.">
+               data-tip-body="When ON, the proxy strictly enforces fail-closed behavior for the active lane and refuses requests instead of falling back. When OFF (Recommended), resilient fallback keeps OpenCode responsive.">
             <div class="ctrl-info">
               <div class="ctrl-title">Strict Fail-Closed Mode <span id="strictTag" class="tag">...</span></div>
-              <div class="ctrl-desc">Off = resilient auto-fallback (no 503 crashes); On = strict leak protection</div>
+              <div class="ctrl-desc" id="descStrict">Off = resilient auto-fallback; On = strict fail-closed privacy</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="chkStrict" />
@@ -981,7 +1118,7 @@
 
           <div class="ctrl-row"
                data-tip-title="Auto-Resume on Bypass (Walk-Away Mode)"
-               data-tip-body="Automatically detects when the rate limit wall is bypassed, and dispatches a 'continue' prompt to your active OpenCode chat (via CLI and keystroke) so the model keeps generating without you needing to sit at your PC.">
+               data-tip-body="Automatically detects when the rate-limit wall is bypassed and sends a 'continue' prompt to your active OpenCode chat so generation resumes without you at the keyboard.">
             <div class="ctrl-info">
               <div class="ctrl-title">Auto-Resume on Bypass <span id="autoResumeTag" class="tag ok">Active</span></div>
               <div class="ctrl-desc">Automatically sends 'continue' when limits rotate (walk-away mode)</div>
@@ -1013,13 +1150,13 @@
           <div class="tabs">
             <button class="tab active" data-tab="guard"
                     data-tip-title="Zen Guard Log"
-                    data-tip-body="Shows wall detections, rotation attempts, blacklisted block skips, and completed /64 hops.">Guard Log</button>
+                    data-tip-body="Shows wall detections, rotation attempts, blacklisted block skips, and completed hops.">Guard Log</button>
             <button class="tab" data-tab="keeper"
-                    data-tip-title="WARP Keeper Log"
-                    data-tip-body="Shows WARP tunnel health checks, proxy port 41987 startup, edge selection, and automatic tunnel repairs.">Keeper Log</button>
+                    data-tip-title="Keeper Log"
+                    data-tip-body="Shows lane health checks, proxy port 41987 startup, edge selection, and automatic repairs.">Keeper Log</button>
             <button class="tab" data-tab="opencode"
                     data-tip-title="OpenCode Log Tail"
-                    data-tip-body="Live tail of C:\Users\<you>\.local\share\opencode\log\opencode.log — the file Zen Guard watches for QuotaExceeded.">OpenCode Log</button>
+                    data-tip-body="Live tail of opencode.log — the file Zen Guard watches for quota errors.">OpenCode Log</button>
             <button class="tab" data-tab="blacklist"
                     data-tip-title="Blacklisted /64 Prefixes"
                     data-tip-body="IPv6 /64 blocks that hit the daily quota limit and will be skipped automatically during future rotations (capped at 200).">Blacklist</button>
@@ -1042,27 +1179,27 @@
       <div class="btn-group">
         <button id="btnInstallRepair" class="btn btn-sm btn-primary"
                 data-tip-title="Install / Repair Everything"
-                data-tip-body="Deploys scripts & .cmd shims to %LOCALAPPDATA%\opencode-unlimited, updates User PATH, registers logon tasks, connects WARP in TUN mode, and wires OpenCode Desktop.">
+                data-tip-body="Deploys scripts &amp; command shims, updates User PATH, registers logon tasks, starts the active lane (WARP, Tor, or Custom), and wires the OpenCode Desktop service proxy.">
           Install / Repair System
         </button>
         <button id="btnOpenFolder" class="btn btn-sm"
-                data-tip-title="Open Data & Logs Folder"
-                data-tip-body="Opens %LOCALAPPDATA%\opencode-unlimited in File Explorer so you can inspect scripts, guard state, and logs directly.">
+                data-tip-title="Open Data &amp; Logs Folder"
+                data-tip-body="Opens the application data folder in File Explorer so you can inspect scripts, guard state, and logs directly.">
           Open Folder
         </button>
         <button id="btnCopyDiag" class="btn btn-sm"
                 data-tip-title="Copy Diagnostics Report"
-                data-tip-body="Copies a full JSON diagnostic snapshot (redacted-free local status) to your clipboard for troubleshooting.">
+                data-tip-body="Copies a full JSON diagnostic snapshot of the live state to your clipboard for troubleshooting.">
           Copy Diagnostics
         </button>
       </div>
       <div class="btn-group">
         <span id="pathBadge" class="tag"
               data-tip-title="User PATH Shim Status"
-              data-tip-body="Checks whether %LOCALAPPDATA%\opencode-unlimited\bin is first in your User PATH so typing 'opencode' in new terminals uses Zen Lane.">PATH: ...</span>
+              data-tip-body="Checks whether the local bin folder is first in your User PATH so typing 'opencode' in new terminals uses Zen Lane.">PATH: ...</span>
         <button id="btnUninstall" class="btn btn-sm btn-danger"
                 data-tip-title="Uninstall Cleanly"
-                data-tip-body="Stops Keeper & Guard, removes Scheduled Tasks, removes firewall rule, restores OpenCode Desktop service to direct egress, cleans PATH, disconnects WARP, and deletes %LOCALAPPDATA%\opencode-unlimited. Your OpenCode projects & chats are untouched.">
+                data-tip-body="Stops Keeper &amp; Guard, removes Scheduled Tasks, removes firewall rule, restores OpenCode Desktop service to direct egress, clears PATH, and removes app data. Your OpenCode projects and chats are untouched.">
           Uninstall
         </button>
       </div>
@@ -1077,7 +1214,12 @@
       <span id="inspTitle" class="insp-title">Hover any control or metric</span>
       <span id="inspBody" class="insp-body">Move your cursor over any button, card, switch, or log tab to inspect how it works.</span>
     </div>
-    <div class="insp-credit" style="cursor:pointer;" onclick="window.pywebview.api.open_external_url('https://github.com/ShadowySphinX')" title="Visit Avatar on GitHub">Crafted &amp; built by <strong style="color:var(--cyan);text-decoration:underline;">Avatar (ShadowySphinX)</strong></div>
+    <div class="insp-credit" style="display:flex;align-items:center;gap:9px;" title="Crafted &amp; built by cluWu">
+      <span>Crafted &amp; built by <strong>cluWu</strong></span>
+      <button id="btnOpenCodeSite" class="btn btn-sm" style="padding:2px 7px;font-size:10.5px;"
+              data-tip-title="Open OpenCode Website"
+              data-tip-body="Opens opencode.ai in your default web browser.">opencode.ai ↗</button>
+    </div>
   </footer>
 
   <!-- Floating Tooltip -->
@@ -1091,7 +1233,7 @@
 
   <!-- Confirmation Modal -->
   <div id="modalBg" class="modal-backdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <h3 id="modalTitle">Confirm Action</h3>
       <p id="modalBody"></p>
       <div class="modal-actions">
@@ -1107,9 +1249,15 @@
   let busyIds = new Set();
 
   const $ = (id) => document.getElementById(id);
+  const api = () => (window.pywebview && window.pywebview.api) || null;
+
+  function currentMode() {
+    return String((state && state.egress && state.egress.mode) || "warp").toLowerCase();
+  }
 
   function showToast(msg) {
     const t = $("toast");
+    if (!t) return;
     t.textContent = msg;
     t.classList.add("show");
     clearTimeout(showToast._timer);
@@ -1117,8 +1265,21 @@
   }
 
   function setTag(el, text, cls) {
+    if (!el) return;
     el.textContent = text;
     el.className = "tag" + (cls ? " " + cls : "");
+  }
+
+  function setTip(el, title, body) {
+    if (!el) return;
+    el.setAttribute("data-tip-title", title);
+    el.setAttribute("data-tip-body", body);
+  }
+
+  function setTextIfIdle(id, text) {
+    if (busyIds.has(id)) return;
+    const el = $(id);
+    if (el) el.textContent = text;
   }
 
   function formatTime(epoch) {
@@ -1130,11 +1291,12 @@
   function renderLogs() {
     if (!state) return;
     const box = $("logBox");
+    if (!box) return;
     const clearBtn = $("btnClearBlacklist");
-    clearBtn.style.display = activeTab === "blacklist" ? "inline-flex" : "none";
+    if (clearBtn) clearBtn.style.display = activeTab === "blacklist" ? "inline-flex" : "none";
 
     if (activeTab === "blacklist") {
-      const bl = state.stats.blacklist || [];
+      const bl = (state.stats && state.stats.blacklist) || [];
       box.textContent = bl.length
         ? bl.map((b, i) => `${String(i + 1).padStart(2, "0")}. ${b}::/64`).join("\n")
         : "No /64 blocks blacklisted yet.";
@@ -1147,111 +1309,90 @@
   }
 
   function renderState(s) {
+    if (!s) return;
     state = s;
-    const w = s.warp;
-    const sv = s.services;
-    const ln = s.lane;
-    const st = s.stats;
+    const w = s.warp || {};
+    const sv = s.services || {};
+    const ln = s.lane || {};
+    const st = s.stats || {};
+    const db = st.db || {};
+    const eg = s.egress || {};
+    const curMode = String(eg.mode || "warp").toLowerCase();
+    const warpLane = curMode === "warp" || curMode === "clean";
+    const isClean = curMode === "clean";
+    const isTor = curMode === "tor";
+    const isCustom = !warpLane && !isTor;
+    const scope = String(eg.warp_scope || "isolated").toLowerCase() === "tun" ? "tun" : "isolated";
+    const isIsoScope = scope !== "tun";
 
-    // Header pill
+    // ---------- Overall status pill ----------
     const pillDot = $("overallDot");
     const pillTxt = $("overallText");
-    if (w.rotating) {
-      pillDot.className = "dot spin";
-      pillTxt.textContent = "ROTATING /64...";
-    } else if (w.connected && w.adapter_v6 && (!w.egress_v6 || w.is_cf)) {
+    let pillBody = "";
+    if (warpLane) {
+      if (w.rotating) {
+        pillDot.className = "dot spin";
+        pillTxt.textContent = "ROTATING /64...";
+        pillBody = "A rotation is in progress. Protected traffic fails closed until the new WARP identity is ready.";
+      } else if (w.connected && w.egress_v6) {
+        if (w.is_cf) {
+          pillDot.className = "dot ok";
+          pillTxt.textContent = isClean ? "PROTECTED • CLEAN ENDPOINT" : (isIsoScope ? "PROTECTED • WARP APP-ONLY" : "PROTECTED • WARP TUN");
+          pillBody = "WARP is connected and the external IPv6 egress is a Cloudflare address. The active lane is verified fail-closed.";
+        } else {
+          pillDot.className = "dot bad";
+          pillTxt.textContent = "EGRESS NOT CLOUDFLARE";
+          pillBody = "WARP is connected but the probed egress is not a Cloudflare IPv6 address. Re-check WARP or probe again.";
+        }
+      } else if (w.connected && !isIsoScope && w.adapter_v6) {
+        pillDot.className = "dot ok";
+        pillTxt.textContent = isClean ? "PROTECTED • CLEAN TUN" : "PROTECTED • WARP TUN";
+        pillBody = "WARP TUN is connected and the CloudflareWARP adapter has an IPv6 address. External egress verification is still pending.";
+      } else if (w.connected) {
+        pillDot.className = "dot";
+        pillTxt.textContent = isIsoScope ? "WARP CONNECTED • VERIFYING" : "WARP CONNECTED • VERIFYING IPv6";
+        pillBody = isIsoScope ? "WARP is connected. The app-only SOCKS5 egress (/64) is being verified." : "WARP is connected. Waiting for the adapter IPv6 and external egress check.";
+      } else {
+        pillDot.className = "dot bad";
+        pillTxt.textContent = isClean ? "CLEAN WARP OFFLINE • FAIL-CLOSED" : "WARP OFFLINE • FAIL-CLOSED";
+        pillBody = "WARP is not connected. Protected requests fail closed instead of exposing your home IP.";
+      }
+    } else if (isTor) {
+      if (eg.tor_checking) {
+        pillDot.className = "dot spin";
+        pillTxt.textContent = "VERIFYING TOR EXIT...";
+        pillBody = "Tor is active and the exit IP is being probed strictly through SOCKS5.";
+      } else if (eg.tor_active && eg.tor_exit_ip) {
+        pillDot.className = "dot ok";
+        pillTxt.textContent = `PROTECTED • TOR EXIT (${String(eg.tor_exit_family || "IP").toUpperCase()})`;
+        pillBody = "A Tor SOCKS5 listener is active and the exit IP was verified over Tor with no direct fallback.";
+      } else if (eg.tor_active) {
+        pillDot.className = "dot";
+        pillTxt.textContent = "TOR ACTIVE • EXIT UNVERIFIED";
+        pillBody = eg.tor_exit_error ? `Tor is active but the exit probe failed: ${eg.tor_exit_error}` : "Tor is active but its exit IP has not been verified yet. Use Refresh to probe it.";
+      } else if (eg.tor_running) {
+        pillDot.className = "dot spin";
+        pillTxt.textContent = "TOR STARTING...";
+        pillBody = "Managed Tor is running but its SOCKS5 listener is not ready yet.";
+      } else {
+        pillDot.className = "dot bad";
+        pillTxt.textContent = "TOR OFFLINE";
+        pillBody = "No Tor SOCKS5 listener was found on 9050/9150. Start Tor to route OpenCode safely.";
+      }
+    } else {
       pillDot.className = "dot ok";
-      pillTxt.textContent = "PROTECTED • WARP IPv6";
-    } else if (w.connected) {
-      pillDot.className = "dot";
-      pillTxt.textContent = "WARP CONNECTED (VERIFYING IPv6)";
-    } else {
-      pillDot.className = "dot bad";
-      pillTxt.textContent = "DISCONNECTED (FAIL-CLOSED)";
+      pillTxt.textContent = `CUSTOM PROXY • ${String(eg.custom_type || "socks5").toUpperCase()}`;
+      pillBody = "Custom Proxy lane active. The local service proxy routes OpenCode traffic through the configured proxy node(s).";
     }
+    setTip($("overallPill"), "Overall Status", pillBody);
 
-    // WARP connect button
-    $("btnWarpToggle").textContent = w.connected ? "Disconnect WARP" : "Connect WARP";
-
-    // Card 1: Egress
-    if (w.egress_v6) {
-      $("egressPrefix").textContent = (w.egress_prefix || w.egress_v6) + "/64";
-      $("egressFull").textContent = w.egress_v6;
-      setTag($("egressTag"), w.is_cf ? "CF Verified" : "Non-WARP!", w.is_cf ? "ok" : "bad");
-    } else if (w.checking_egress) {
-      $("egressPrefix").textContent = "Checking...";
-      $("egressFull").textContent = "Querying api64.ipify.org...";
-      setTag($("egressTag"), "Probing", "warn");
-    } else {
-      $("egressPrefix").textContent = w.connected ? "No IPv6 response" : "Offline (Blocked)";
-      $("egressFull").textContent = w.connected ? "Click Refresh to re-probe" : "Fail-closed active";
-      setTag($("egressTag"), w.connected ? "Pending" : "Closed", w.connected ? "warn" : "bad");
-    }
-
-    // Card 2: Adapter IPv6
-    $("adapterV6").textContent = w.adapter_v6 || "Not active";
-    setTag($("warpModeTag"), (w.mode || "?").toUpperCase(), w.mode.toLowerCase().includes("warp") ? "ok" : "warn");
-    $("adapterSub").textContent = w.adapter_v6 ? "Socket-bound fail-closed" : "Waiting for CloudflareWARP NIC";
-
-    // Card 3: Pinned Edge & dropdown
-    $("pinnedEdge").textContent = ln.pinned_edge || (ln.edge_override !== "auto" ? ln.edge_override : "Auto (next request)");
-    const sel = $("edgeSelect");
-    const pool = ln.edge_pool || [];
-    const curOpts = Array.from(sel.options).map((o) => o.value);
-    const desired = ["auto", ...pool];
-    if (JSON.stringify(curOpts) !== JSON.stringify(desired)) {
-      sel.innerHTML = "";
-      const autoOpt = document.createElement("option");
-      autoOpt.value = "auto";
-      autoOpt.textContent = "Auto-Random Edge";
-      sel.appendChild(autoOpt);
-      pool.forEach((ip) => {
-        const o = document.createElement("option");
-        o.value = ip;
-        o.textContent = ip;
-        sel.appendChild(o);
-      });
-    }
-    sel.value = desired.includes(ln.edge_override) ? ln.edge_override : "auto";
-
-    // Card 4: Stats & DB
-    setTag($("hopsTag"), `${st.hops} hop${st.hops === 1 ? "" : "s"}`, "ok");
-    $("dbSummary").textContent = `${st.db.projects} projects • ${st.db.sessions} chats`;
-    $("blacklistSummary").textContent = `${st.blacklist_count} blacklisted /64s`;
-    $("lastHopText").textContent = `Last hop: ${formatTime(st.last_hop)}`;
-
-    // Controls & Switches
-    setTag($("adminBadge"), sv.is_admin ? "Administrator" : "Standard User", sv.is_admin ? "ok" : "");
-    setTag($("keeperTag"), sv.keeper_running ? "Running" : "Stopped", sv.keeper_running ? "ok" : "bad");
-    setTag($("guardTag"), sv.guard_running ? "Running" : "Stopped", sv.guard_running ? "ok" : "bad");
-    setTag(
-      $("svcTag"),
-      ln.desktop_service_wired && sv.proxy_listening ? "Wired :41987" : ln.desktop_service_wired ? "Proxy Down" : "Direct",
-      ln.desktop_service_wired && sv.proxy_listening ? "ok" : "warn"
-    );
-    setTag($("fwTag"), sv.firewall_installed ? "Enabled" : "Off", sv.firewall_installed ? "ok" : "");
-    setTag($("strictTag"), ln.strict_mode ? "Strict" : "Standard", ln.strict_mode ? "ok" : "");
-    const autoResume = (sv && sv.auto_resume !== undefined) ? sv.auto_resume : true;
-    setTag($("autoResumeTag"), autoResume ? "Active" : "Disabled", autoResume ? "ok" : "dim");
-    setTag($("autoTag"), sv.keeper_task && sv.guard_task ? "Enabled" : "Off", sv.keeper_task && sv.guard_task ? "ok" : "warn");
-
-    if (!busyIds.has("chkKeeper")) $("chkKeeper").checked = sv.keeper_running;
-    if (!busyIds.has("chkGuard")) $("chkGuard").checked = sv.guard_running;
-    if (!busyIds.has("chkServiceProxy")) $("chkServiceProxy").checked = ln.desktop_service_wired;
-    if (!busyIds.has("chkFirewall")) $("chkFirewall").checked = sv.firewall_installed;
-    if (!busyIds.has("chkStrict")) $("chkStrict").checked = ln.strict_mode;
-    if (!busyIds.has("chkAutoResume")) $("chkAutoResume").checked = autoResume;
-    if (!busyIds.has("chkAutostart")) $("chkAutostart").checked = sv.keeper_task && sv.guard_task;
-
-    setTag($("pathBadge"), ln.path_wired ? "PATH: Wired" : "PATH: Not First", ln.path_wired ? "ok" : "warn");
-
-    // Multi-Egress Mode State
-    const eg = s.egress || { mode: "warp" };
-    const curMode = eg.mode || "warp";
-
+    // ---------- Mode tabs & badge ----------
     ["warp", "tor", "custom", "clean"].forEach((m) => {
       const tab = $("tabMode" + m.charAt(0).toUpperCase() + m.slice(1));
-      if (tab) tab.classList.toggle("active", m === curMode);
+      if (!tab) return;
+      const active = m === curMode;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
     });
 
     const badge = $("modeActiveBadge");
@@ -1259,19 +1400,28 @@
     if (curMode === "warp") {
       badge.textContent = "⚡ WARP IPv6";
       badge.className = "tag ok";
-      desc.textContent = "Direct socket-bound Cloudflare WARP /64 subnets";
-    } else if (curMode === "tor") {
-      badge.textContent = "🧅 Tor Network";
+      desc.textContent = isIsoScope
+        ? "App-Only: only OpenCode routes via WARP SOCKS5 on 127.0.0.1:40000"
+        : "Full TUN: all Windows traffic routes via Cloudflare WARP /64";
+    } else if (isClean) {
+      badge.textContent = w.connected ? "🛡️ Clean Endpoint • Online" : "🛡️ Clean Endpoint • Offline";
+      badge.className = "tag " + (w.connected ? "ok" : "warn");
+      desc.textContent = `WARP via pinned clean WireGuard endpoint (${isIsoScope ? "App-Only SOCKS5 :40000" : "Full System TUN"})`;
+    } else if (isTor) {
+      const managed = !!eg.tor_managed;
+      const target = eg.tor_active && eg.tor_target ? eg.tor_target : "";
+      badge.textContent = target ? `🧅 Tor • ${managed ? "Managed" : "External"}` : "🧅 Tor Network";
       badge.className = "tag " + (eg.tor_active ? "ok" : "warn");
-      desc.textContent = eg.tor_active ? `Routing via Tor (${eg.tor_target})` : "Tor offline (click Start Tor)";
-    } else if (curMode === "custom") {
-      badge.textContent = "🌐 Custom Proxy";
-      badge.className = "tag ok";
-      desc.textContent = `Routing via ${(eg.custom_type || "SOCKS5").toUpperCase()} -> ${eg.custom_proxy || "127.0.0.1:10808"}`;
-    } else if (curMode === "clean") {
-      badge.textContent = "🛡️ Clean Endpoint";
-      badge.className = "tag ok";
-      desc.textContent = "Cloudflare WARP with unblocked WireGuard endpoint";
+      if (eg.tor_checking) desc.textContent = `Tor active${target ? " at " + target : ""} — verifying exit IP via SOCKS5...`;
+      else if (target && eg.tor_exit_ip) desc.textContent = `Tor ${managed ? "managed" : "external"} at ${target} → verified exit ${eg.tor_exit_ip}`;
+      else if (target) desc.textContent = `Tor ${managed ? "managed" : "external"} at ${target}; exit IP not verified yet`;
+      else if (eg.tor_running) desc.textContent = "Managed Tor daemon running; waiting for its SOCKS5 listener...";
+      else desc.textContent = "Tor offline — start managed Tor or run an external listener on 9050/9150";
+    } else {
+      const pool = Number(eg.custom_pool_count || 0);
+      badge.textContent = pool > 1 ? `🌐 Custom Proxy • ${pool} nodes` : "🌐 Custom Proxy";
+      badge.className = "tag " + (eg.custom_proxy ? "ok" : "warn");
+      desc.textContent = `${String(eg.custom_type || "socks5").toUpperCase()} → ${eg.custom_proxy || "127.0.0.1:10808"}${pool > 1 ? ` • cycling ${pool} nodes` : " • single node"}`;
     }
 
     $("panelWarp").style.display = curMode === "warp" ? "block" : "none";
@@ -1279,114 +1429,415 @@
     $("panelCustom").style.display = curMode === "custom" ? "block" : "none";
     $("panelClean").style.display = curMode === "clean" ? "block" : "none";
 
-    // WARP Scope State
-    const warpScope = eg.warp_scope || "isolated";
-    const isIso = warpScope === "isolated";
-    if ($("btnScopeIsolated")) $("btnScopeIsolated").classList.toggle("btn-primary", isIso);
-    if ($("btnScopeTun")) $("btnScopeTun").classList.toggle("btn-primary", !isIso);
-    if ($("warpScopeHint")) {
-      $("warpScopeHint").textContent = isIso
-        ? "App-Only: Only OpenCode uses WARP (Discord, games & browsers run on normal internet)"
-        : "Full System TUN: All Windows traffic routes through Cloudflare virtual adapter";
-    }
+    // ---------- Hero actions (mode-specific) ----------
+    const setHidden = (id, hidden) => { const el = $(id); if (el) el.hidden = !!hidden; };
+    setHidden("btnHop", !warpLane);
+    setHidden("btnWarpToggle", !warpLane);
+    setHidden("btnRepairWarp", !warpLane);
+    setHidden("btnHeroTorRotate", !isTor);
+    setHidden("btnHeroCustomNext", !isCustom);
 
-    // Tor state
+    if (warpLane) {
+      setTextIfIdle("btnHop", isClean ? "⚡ Rotate /64 Now (Clean Hop)" : "⚡ Rotate /64 Now (Hop)");
+      setTextIfIdle("btnWarpToggle", w.connected ? "⏹ Disconnect WARP" : "▶ Connect WARP");
+      setTextIfIdle("btnRepairWarp", "🔧 Fix WARP (Reset Keys)");
+      setTip($("btnHop"), "Rotate WARP /64 Identity Now (Hop)", "Pauses warp-keeper safely, deletes the current WARP registration, registers a fresh key, reconnects in the configured scope and assigns a new IPv6 /64 + Cloudflare edge.");
+      setTip($("btnWarpToggle"), "Connect / Disconnect Cloudflare WARP", "Toggles Cloudflare WARP in the configured scope. While disconnected, protected WARP requests fail closed instead of exposing your home IP.");
+      setTip($("btnRepairWarp"), "Fix WARP (Reset Keys / Endpoint)", "Resets endpoint overrides, purges stale WARP registrations, resets keys and reconnects. Fixes CF_HAPPY_EYEBALLS_MITM_FAILURE and unreachable-destination errors.");
+    } else if (isTor) {
+      setTip($("btnHeroTorRotate"), "Rotate Tor Exit Circuit", "Requests a new Tor circuit via NEWNYM and verifies a fresh exit IP strictly through SOCKS5.");
+    } else {
+      setTip($("btnHeroCustomNext"), "Cycle Next Custom Proxy Node", "Switches the custom proxy pool to the next node immediately.");
+    }
+    setTextIfIdle("btnDeepReset", isTor ? "⚡ Deep Reset + New Circuit" : (isCustom ? "⚡ Deep Reset + Next Node" : "⚡ Deep Reset + Hop"));
+
+    // ---------- WARP scope ----------
+    const isoBtn = $("btnScopeIsolated");
+    const tunBtn = $("btnScopeTun");
+    if (isoBtn) {
+      isoBtn.classList.toggle("btn-primary", isIsoScope);
+      isoBtn.setAttribute("aria-pressed", isIsoScope ? "true" : "false");
+    }
+    if (tunBtn) {
+      tunBtn.classList.toggle("btn-primary", !isIsoScope);
+      tunBtn.setAttribute("aria-pressed", !isIsoScope ? "true" : "false");
+    }
+    $("warpScopeHint").textContent = isIsoScope
+      ? "App-Only: only OpenCode uses WARP (Discord, games & browsers run on normal internet)"
+      : "Full System TUN: all Windows traffic routes through the CloudflareWARP adapter";
+
+    // ---------- Tor panel ----------
     const torDot = $("torStatusDot");
     const torTxt = $("torStatusText");
-    if (eg.tor_active) {
-      torDot.className = "subpanel-dot ok";
-      torTxt.textContent = `Active Tor node: ${eg.tor_target}`;
-    } else {
-      torDot.className = "subpanel-dot bad";
-      torTxt.textContent = "Tor inactive (ports 9050 / 9150 closed)";
-    }
-    $("btnTorToggleService").textContent = eg.tor_running ? "⏹ Stop Tor Daemon" : "▶ Start Tor Daemon";
-
-    // Custom proxy inputs
-    if (!$("txtProxyAddr").dataset.userEdited && eg.custom_proxy) {
-      $("txtProxyAddr").value = eg.custom_proxy;
-      $("selProxyType").value = eg.custom_type || "socks5";
-    }
-    if ($("customPoolStatus")) {
-      if (eg.custom_pool_count > 1) {
-        $("customPoolStatus").textContent = `Pool: ${eg.custom_pool_count} nodes configured | Active: ${eg.custom_current_node}`;
+    const torExitText = $("torExitText");
+    if (isTor) {
+      const target = eg.tor_active && eg.tor_target ? eg.tor_target : "";
+      if (eg.tor_checking) {
+        torDot.className = "subpanel-dot spin";
+        torTxt.textContent = "Tor active — verifying exit IP via SOCKS5...";
+        if (torExitText) torExitText.textContent = "Probing exit strictly through Tor SOCKS5 (never direct)...";
+      } else if (eg.tor_active && eg.tor_exit_ip) {
+        torDot.className = "subpanel-dot ok";
+        torTxt.textContent = `Tor ${eg.tor_managed ? "managed" : "external"} SOCKS5 active at ${target}`;
+        if (torExitText) torExitText.textContent = `${eg.tor_exit_ip} (${eg.tor_exit_family || "IP"})${eg.tor_exit_target ? " • verified via " + eg.tor_exit_target : ""}`;
+      } else if (eg.tor_active) {
+        torDot.className = "subpanel-dot warn";
+        torTxt.textContent = `Tor SOCKS5 active at ${target} — exit IP not verified yet`;
+        if (torExitText) torExitText.textContent = eg.tor_exit_error ? `Exit probe issue: ${eg.tor_exit_error}` : "Click Refresh to verify the Tor exit IP via SOCKS5.";
+      } else if (eg.tor_running) {
+        torDot.className = "subpanel-dot spin";
+        torTxt.textContent = "Managed Tor daemon running — waiting for SOCKS5 listener on 9050/9150...";
+        if (torExitText) torExitText.textContent = "Waiting for Tor bootstrap to finish.";
       } else {
-        $("customPoolStatus").textContent = "Single proxy mode. Paste multiple proxies (comma-separated) to enable auto-cycling.";
+        torDot.className = "subpanel-dot bad";
+        torTxt.textContent = "Tor inactive (no SOCKS5 listener on ports 9050 / 9150)";
+        if (torExitText) torExitText.textContent = "Start managed Tor or run an external daemon to verify an exit.";
+      }
+    } else {
+      if (torDot) torDot.className = "subpanel-dot";
+      if (torTxt) torTxt.textContent = "Tor status is only shown in Tor Network mode.";
+      if (torExitText) torExitText.textContent = "Switch to Tor Network mode to route through Tor.";
+    }
+    setTextIfIdle("btnTorToggleService", eg.tor_running ? "⏹ Stop Tor Daemon" : "▶ Start Tor Daemon");
+
+    // ---------- Custom proxy panel ----------
+    const addrEl = $("txtProxyAddr");
+    const typeSel = $("selProxyType");
+    if (isCustom) {
+      if (addrEl && !addrEl.dataset.userEdited && document.activeElement !== addrEl && typeof eg.custom_proxy === "string" && eg.custom_proxy) {
+        addrEl.value = eg.custom_proxy;
+      }
+      if (typeSel && !typeSel.dataset.userEdited && document.activeElement !== typeSel && eg.custom_type) {
+        typeSel.value = eg.custom_type;
       }
     }
+    const poolCount = Number(eg.custom_pool_count || 0);
+    $("customPoolStatus").textContent = isCustom
+      ? (poolCount > 1
+          ? `Pool: ${poolCount} nodes configured • Active: ${eg.custom_current_node || "unknown"}`
+          : "Single proxy mode. Paste multiple comma-separated proxies to enable auto-cycling.")
+      : "";
 
-    // Clean endpoints dropdown
-    if (eg.clean_endpoints && eg.clean_endpoints.length > 0) {
-      const cleanSel = $("selCleanEndpoint");
-      if (cleanSel.dataset.loaded !== "true") {
-        cleanSel.dataset.loaded = "true";
-        cleanSel.innerHTML = "";
-        eg.clean_endpoints.forEach((ep) => {
-          const opt = document.createElement("option");
-          opt.value = ep;
-          opt.textContent = ep;
-          cleanSel.appendChild(opt);
-        });
+    // ---------- Clean endpoints selector ----------
+    const cleanEps = Array.isArray(eg.clean_endpoints) ? eg.clean_endpoints : [];
+    const cleanSel = $("selCleanEndpoint");
+    const cleanKey = cleanEps.join("|");
+    if (cleanSel && cleanEps.length && cleanSel.dataset.loadedKey !== cleanKey) {
+      const prev = cleanSel.value;
+      cleanSel.innerHTML = "";
+      cleanEps.forEach((ep) => {
+        const opt = document.createElement("option");
+        opt.value = ep;
+        opt.textContent = ep;
+        cleanSel.appendChild(opt);
+      });
+      cleanSel.dataset.loadedKey = cleanKey;
+      if (cleanEps.includes(prev)) cleanSel.value = prev;
+    }
+
+    // ---------- Card 1: Egress / Exit / Route ----------
+    const cardEgress = $("cardEgress");
+    const egressLabel = $("egressLabel");
+    const egressTag = $("egressTag");
+    const egressPrefix = $("egressPrefix");
+    const egressFull = $("egressFull");
+    if (warpLane) {
+      egressLabel.textContent = isClean ? "Public Clean WARP /64" : "Public WARP /64";
+      if (w.egress_v6) {
+        egressPrefix.textContent = (w.egress_prefix || w.egress_v6) + "/64";
+        egressFull.textContent = w.egress_v6;
+        setTag(egressTag, w.is_cf ? "CF Verified" : "Non-WARP!", w.is_cf ? "ok" : "bad");
+      } else if (w.checking_egress) {
+        egressPrefix.textContent = "Checking...";
+        egressFull.textContent = isIsoScope ? "Probing egress via WARP SOCKS5 127.0.0.1:40000..." : "Querying api64.ipify.org via WARP...";
+        setTag(egressTag, "Probing", "warn");
+      } else {
+        egressPrefix.textContent = w.connected ? "No IPv6 response" : "Offline (Blocked)";
+        egressFull.textContent = w.connected ? "Click Refresh to re-probe egress" : "Fail-closed active — no leak";
+        setTag(egressTag, w.connected ? "Pending" : "Closed", w.connected ? "warn" : "bad");
       }
+      setTip(cardEgress, "External IPv6 Egress (/64 bucket)", "Your public IPv6 exit as seen by opencode.ai. Free-model limits are keyed to this /64 block plus Cloudflare edge. Click to copy the full IPv6 address.");
+    } else if (isTor) {
+      egressLabel.textContent = "Tor Exit IP (SOCKS5 verified)";
+      if (eg.tor_checking) {
+        egressPrefix.textContent = "Checking...";
+        egressFull.textContent = "Probing exit strictly through Tor SOCKS5...";
+        setTag(egressTag, "Probing", "warn");
+      } else if (eg.tor_exit_ip) {
+        egressPrefix.textContent = eg.tor_exit_ip;
+        egressFull.textContent = `${eg.tor_exit_family || "IP"} exit${eg.tor_exit_target ? " via " + eg.tor_exit_target : ""}`;
+        setTag(egressTag, "Tor Verified", "ok");
+      } else if (eg.tor_active) {
+        egressPrefix.textContent = "Exit IP pending";
+        egressFull.textContent = eg.tor_exit_error || "Tor active — click Refresh to verify the exit IP";
+        setTag(egressTag, eg.tor_exit_error ? "Unverified" : "Pending", eg.tor_exit_error ? "bad" : "warn");
+      } else {
+        egressPrefix.textContent = "Tor offline";
+        egressFull.textContent = eg.tor_exit_error || "Start Tor to establish an exit circuit";
+        setTag(egressTag, "Offline", "bad");
+      }
+      setTip(cardEgress, "Tor Exit IP (verified via SOCKS5)", "Public exit IP reported by Tor through the active SOCKS5 listener. Probing is forced over Tor with no direct fallback. Click to copy the exit IP.");
+    } else {
+      egressLabel.textContent = "Custom Proxy Route";
+      const proxyAddr = eg.custom_proxy || "127.0.0.1:10808";
+      if (poolCount > 1) {
+        egressPrefix.textContent = eg.custom_current_node || proxyAddr;
+        egressFull.textContent = `${String(eg.custom_type || "socks5").toUpperCase()} pool • ${poolCount} nodes configured`;
+        setTag(egressTag, `${poolCount} Nodes`, "ok");
+      } else {
+        egressPrefix.textContent = proxyAddr;
+        egressFull.textContent = `${String(eg.custom_type || "socks5").toUpperCase()} → ${proxyAddr}`;
+        setTag(egressTag, "Configured", "ok");
+      }
+      setTip(cardEgress, "Custom Proxy Route", "The SOCKS5/HTTP endpoint used by the local service proxy. With multiple nodes configured, quota rotations cycle to the next node. Click to copy the active route.");
+    }
+
+    // ---------- Card 2: Adapter / Tor endpoint / Proxy pool ----------
+    const cardAdapter = $("cardAdapter");
+    const adapterLabel = $("adapterLabel");
+    const adapterV6El = $("adapterV6");
+    if (warpLane) {
+      adapterLabel.textContent = isIsoScope ? "App-Only WARP Proxy" : "WARP Adapter IPv6";
+      const warpModeText = String(w.mode || "unknown").toUpperCase();
+      if (isIsoScope) {
+        adapterV6El.textContent = w.connected ? "127.0.0.1:40000" : "Not active";
+        setTag($("warpModeTag"), warpModeText, w.connected ? "ok" : "bad");
+        $("adapterSub").textContent = w.connected ? "App-only SOCKS5 listener" : "Waiting for WARP proxy mode";
+      } else {
+        adapterV6El.textContent = w.adapter_v6 || "Not active";
+        setTag($("warpModeTag"), warpModeText, w.adapter_v6 ? "ok" : (w.connected ? "warn" : "bad"));
+        $("adapterSub").textContent = w.adapter_v6 ? "Socket-bound fail-closed" : "Waiting for CloudflareWARP NIC";
+      }
+      setTip(cardAdapter, isIsoScope ? "App-Only WARP SOCKS5 Endpoint" : "CloudflareWARP Adapter / Tunnel", isIsoScope ? "Local SOCKS5 endpoint on 127.0.0.1:40000 used only by OpenCode. Other apps keep using your normal internet connection. Click to copy." : "Local IPv6 address of the Windows CloudflareWARP WinTun adapter. zen-proxy binds sockets to this address so traffic cannot leak outside the tunnel. Click to copy.");
+    } else if (isTor) {
+      adapterLabel.textContent = "Tor SOCKS Endpoint";
+      const target = eg.tor_active && eg.tor_target ? eg.tor_target : "";
+      adapterV6El.textContent = target || (eg.tor_running ? "Starting..." : "Not running");
+      setTag($("warpModeTag"), eg.tor_active ? (eg.tor_managed ? "Managed" : "External") : "Offline", eg.tor_active ? "ok" : "bad");
+      $("adapterSub").textContent = eg.tor_active
+        ? `SOCKS5 listener • ${eg.tor_managed ? "managed portable Tor" : "external Tor daemon"}`
+        : (eg.tor_running ? "Tor daemon starting up" : "Ports 9050 / 9150 closed");
+      setTip(cardAdapter, "Tor SOCKS5 Endpoint", "Active Tor SOCKS5 listener detected on 9050 or 9150. Managed Tor is started by this app; external Tor daemons are detected automatically. Click to copy the endpoint.");
+    } else {
+      adapterLabel.textContent = "Custom Proxy Pool";
+      adapterV6El.textContent = (poolCount > 1 && eg.custom_current_node) ? eg.custom_current_node : (eg.custom_proxy || "Not configured");
+      setTag($("warpModeTag"), poolCount > 1 ? `${poolCount} Nodes` : "Single Node", eg.custom_proxy ? "ok" : "warn");
+      $("adapterSub").textContent = poolCount > 1 ? "Cycles on quota rotations" : "Manual node switching";
+      setTip(cardAdapter, "Custom Proxy Pool", "Configured custom proxy address or multi-node pool. Custom mode never probes WARP or Tor; traffic exits through these proxies via the local service proxy. Click to copy.");
+    }
+
+    // ---------- Card 3: Pinned edge (WARP/Clean only) ----------
+    const cardEdge = $("cardEdge");
+    const edgeUsable = warpLane;
+    if (cardEdge) cardEdge.classList.toggle("lane-disabled", !edgeUsable);
+    const pinnedEdge = $("pinnedEdge");
+    const edgeSelect = $("edgeSelect");
+    const btnRerollEdge = $("btnRerollEdge");
+    const edgeTag = $("edgeTag");
+    const edgePool = Array.isArray(ln.edge_pool) ? ln.edge_pool : [];
+    if (edgeUsable) {
+      setTag(edgeTag, "Active", "ok");
+      pinnedEdge.textContent = ln.pinned_edge || (ln.edge_override && ln.edge_override !== "auto" ? ln.edge_override : "Auto (next request)");
+      const desired = ["auto", ...edgePool];
+      const key = JSON.stringify(desired);
+      const cur = Array.from(edgeSelect.options).map((o) => o.value);
+      if (edgeSelect.dataset.key !== key || JSON.stringify(cur) !== key) {
+        edgeSelect.innerHTML = "";
+        const autoOpt = document.createElement("option");
+        autoOpt.value = "auto";
+        autoOpt.textContent = "Auto-Random Edge";
+        edgeSelect.appendChild(autoOpt);
+        edgePool.forEach((ip) => {
+          const o = document.createElement("option");
+          o.value = ip;
+          o.textContent = ip;
+          edgeSelect.appendChild(o);
+        });
+        edgeSelect.dataset.key = key;
+      }
+      edgeSelect.value = desired.includes(ln.edge_override) ? ln.edge_override : "auto";
+      edgeSelect.disabled = busyIds.has("edgeSelect");
+      btnRerollEdge.disabled = busyIds.has("btnRerollEdge");
+      setTip(cardEdge, "Pinned Cloudflare Edge (AAAA)", "opencode.ai resolves to multiple Cloudflare IPv6 edge nodes. Pin a specific edge or auto-randomize it to rotate across buckets. Click Re-roll to switch immediately.");
+    } else {
+      setTag(edgeTag, "Off-lane", "dim");
+      pinnedEdge.textContent = "Not used in this lane";
+      if (edgeSelect.dataset.key !== "off") {
+        edgeSelect.innerHTML = "";
+        const o = document.createElement("option");
+        o.value = "auto";
+        o.textContent = isTor ? "Tor rotates exit circuits" : "Custom proxy cycles its own pool";
+        edgeSelect.appendChild(o);
+        edgeSelect.dataset.key = "off";
+      }
+      edgeSelect.value = "auto";
+      edgeSelect.disabled = true;
+      btnRerollEdge.disabled = true;
+      setTip(cardEdge, "Pinned Edge — WARP / Clean only", "Cloudflare edge pinning applies to WARP and Clean Endpoint lanes. Tor rotates exit circuits and Custom Proxy cycles its own node pool instead.");
+    }
+
+    // ---------- Card 4: Stats ----------
+    const hops = Number(st.hops || 0);
+    setTag($("hopsTag"), `${hops} hop${hops === 1 ? "" : "s"}`, "ok");
+    $("dbSummary").textContent = `${db.projects || 0} projects • ${db.sessions || 0} chats`;
+    $("blacklistSummary").textContent = `${Number(st.blacklist_count || 0)} blacklisted /64s`;
+    $("lastHopText").textContent = `Last hop: ${formatTime(st.last_hop)}`;
+
+    // ---------- Control tags & switches ----------
+    setTag($("adminBadge"), sv.is_admin ? "Administrator" : "Standard User", sv.is_admin ? "ok" : "");
+    setTag($("keeperTag"), sv.keeper_running ? "Running" : "Stopped", sv.keeper_running ? "ok" : "bad");
+    setTag($("guardTag"), sv.guard_running ? "Running" : "Stopped", sv.guard_running ? "ok" : "bad");
+    const svcWired = !!ln.desktop_service_wired;
+    setTag($("svcTag"), svcWired && sv.proxy_listening ? "Wired :41987" : svcWired ? "Proxy Down" : "Direct", svcWired && sv.proxy_listening ? "ok" : svcWired ? "warn" : "dim");
+    setTag($("fwTag"), sv.firewall_installed ? "Enabled" : "Off", sv.firewall_installed ? "ok" : "dim");
+    setTag($("strictTag"), ln.strict_mode ? "Strict" : "Standard", ln.strict_mode ? "ok" : "dim");
+    const autoResume = sv.auto_resume !== undefined ? sv.auto_resume : true;
+    setTag($("autoResumeTag"), autoResume ? "Active" : "Disabled", autoResume ? "ok" : "dim");
+    const autoStart = !!(sv.keeper_task && sv.guard_task);
+    setTag($("autoTag"), autoStart ? "Enabled" : "Off", autoStart ? "ok" : "dim");
+
+    if (!busyIds.has("chkKeeper")) $("chkKeeper").checked = !!sv.keeper_running;
+    if (!busyIds.has("chkGuard")) $("chkGuard").checked = !!sv.guard_running;
+    if (!busyIds.has("chkServiceProxy")) $("chkServiceProxy").checked = !!ln.desktop_service_wired;
+    if (!busyIds.has("chkFirewall")) $("chkFirewall").checked = !!sv.firewall_installed;
+    if (!busyIds.has("chkStrict")) $("chkStrict").checked = !!ln.strict_mode;
+    if (!busyIds.has("chkAutoResume")) $("chkAutoResume").checked = autoResume;
+    if (!busyIds.has("chkAutostart")) $("chkAutostart").checked = autoStart;
+    setTag($("pathBadge"), ln.path_wired ? "PATH: Wired" : "PATH: Not First", ln.path_wired ? "ok" : "warn");
+
+    // Mode-aware control descriptions
+    const port = sv.proxy_port || 41987;
+    const descKeeper = $("descKeeper");
+    if (descKeeper) {
+      descKeeper.textContent = warpLane
+        ? `Enforces WARP ${isIsoScope ? "App-Only" : "TUN"} & hosts service proxy (:${port})`
+        : isTor
+          ? `Keeps managed Tor healthy & hosts service proxy (:${port})`
+          : `Hosts local service proxy (:${port})`;
+    }
+    const descGuard = $("descGuard");
+    if (descGuard) {
+      descGuard.textContent = isTor
+        ? "Auto-detects QuotaExceeded in opencode.log & rotates Tor circuits"
+        : isCustom
+          ? "Auto-detects QuotaExceeded in opencode.log & cycles proxy nodes"
+          : "Auto-detects QuotaExceeded in opencode.log & rotates WARP /64";
+    }
+    const descStrict = $("descStrict");
+    if (descStrict) {
+      descStrict.textContent = isTor
+        ? "Off = resilient fallback; On = fail closed if Tor is down"
+        : isCustom
+          ? "Off = resilient fallback; On = fail closed if proxy is down"
+          : "Off = resilient auto-fallback; On = strict WARP fail-closed";
+    }
+    const descSvcEl = $("descSvc");
+    if (descSvcEl) {
+      descSvcEl.textContent = "Wires OpenCode Desktop service via local service proxy :" + port;
+    }
+    const descFirewallEl = $("descFirewall");
+    if (descFirewallEl) {
+      descFirewallEl.textContent = isTor || isCustom
+        ? "OS-level rule blocking direct CLI egress so it must use the local proxy (UAC)"
+        : "OS-level rule blocking direct non-proxy CLI egress (UAC)";
     }
 
     renderLogs();
   }
 
+
+  const MODE_NAMES = {
+    warp: "WARP IPv6",
+    tor: "Tor Network",
+    custom: "Custom Proxy",
+    clean: "Clean Endpoint",
+  };
+
   async function refresh(forceEgress = false) {
-    if (!window.pywebview || !window.pywebview.api) return;
+    const a = api();
+    if (!a) return;
     try {
-      const s = await window.pywebview.api.get_state(forceEgress);
-      renderState(s);
-    } catch (e) {
-      console.error(e);
+      const s = await a.get_state(!!forceEgress);
+      if (s) renderState(s);
+    } catch (err) {
+      console.error("State refresh failed:", err);
     }
   }
 
   async function runAction(btnOrInputId, fn, labelWhenBusy = null) {
     const el = btnOrInputId ? $(btnOrInputId) : null;
-    const origText = el && el.tagName === "BUTTON" ? el.textContent : null;
+    const isButton = !!(el && el.tagName === "BUTTON");
+    const origHTML = isButton ? el.innerHTML : null;
     if (el) {
       busyIds.add(btnOrInputId);
       el.disabled = true;
-      if (labelWhenBusy && origText !== null) el.textContent = labelWhenBusy;
+      if (labelWhenBusy && isButton) el.textContent = labelWhenBusy;
     }
+    let res = null;
     try {
-      const res = await fn();
+      res = await fn();
       if (res && res.message) showToast(res.message);
-      await refresh(false);
-      return res;
     } catch (err) {
-      showToast("Error: " + err);
+      showToast("Error: " + (err && err.message ? err.message : err));
     } finally {
       if (el) {
         busyIds.delete(btnOrInputId);
         el.disabled = false;
-        if (origText !== null) el.textContent = origText;
+        if (isButton && origHTML !== null) el.innerHTML = origHTML;
       }
+      // Force fresh probes so toggles/mode switches are reflected immediately.
+      // btnRefresh already refreshes inside its own callback.
+      if (btnOrInputId !== "btnRefresh") await refresh(true);
     }
+    return res;
+  }
+
+  function closeModal() {
+    const bg = $("modalBg");
+    if (bg) bg.classList.remove("show");
   }
 
   function confirmDialog(title, body, onConfirm) {
+    const bg = $("modalBg");
+    const confirmBtn = $("modalConfirm");
+    if (!bg || !confirmBtn) return;
     $("modalTitle").textContent = title;
     $("modalBody").textContent = body;
-    $("modalBg").classList.add("show");
-    $("modalConfirm").onclick = async () => {
-      $("modalBg").classList.remove("show");
-      await onConfirm();
+    bg.classList.add("show");
+    confirmBtn.onclick = async () => {
+      closeModal();
+      try {
+        await onConfirm();
+      } catch (err) {
+        showToast("Error: " + (err && err.message ? err.message : err));
+      }
     };
-    $("modalCancel").onclick = () => $("modalBg").classList.remove("show");
+    $("modalCancel").onclick = closeModal;
+    setTimeout(() => {
+      try { confirmBtn.focus(); } catch (_) {}
+    }, 30);
   }
 
-  // Hover Explanation Engine (Floating Tooltip + Pinned Feature Inspector)
+  $("modalBg").addEventListener("mousedown", (e) => {
+    if (e.target === $("modalBg")) closeModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("modalBg").classList.contains("show")) closeModal();
+  });
+
+  // ---------- Hover tooltip + pinned feature inspector ----------
   const tipEl = $("floatTip");
+  const tipTitle = $("floatTipTitle");
+  const tipBody = $("floatTipBody");
   let tipTimer = null;
+  const mousePos = { x: 0, y: 0 };
 
   function findTipNode(target) {
     return target && target.closest ? target.closest("[data-tip-title]") : null;
   }
 
   function positionTip(x, y) {
+    if (!tipEl) return;
     const pad = 14;
     const rect = tipEl.getBoundingClientRect();
     let left = x + 16;
@@ -1397,193 +1848,373 @@
     tipEl.style.top = top + "px";
   }
 
+  function hideTip() {
+    clearTimeout(tipTimer);
+    if (tipEl) {
+      tipEl.classList.remove("show");
+      tipEl.dataset.activeKey = "";
+    }
+  }
+
   document.addEventListener("mousemove", (e) => {
+    mousePos.x = e.clientX;
+    mousePos.y = e.clientY;
     const node = findTipNode(e.target);
     if (!node) {
-      clearTimeout(tipTimer);
-      tipEl.classList.remove("show");
+      hideTip();
       return;
     }
-    const title = node.getAttribute("data-tip-title");
-    const body = node.getAttribute("data-tip-body");
-    $("inspTitle").textContent = title;
-    $("inspBody").textContent = body;
+    const title = node.getAttribute("data-tip-title") || "";
+    const body = node.getAttribute("data-tip-body") || "";
+    const inspTitle = $("inspTitle");
+    const inspBody = $("inspBody");
+    if (inspTitle && inspTitle.textContent !== title) inspTitle.textContent = title;
+    if (inspBody && inspBody.textContent !== body) inspBody.textContent = body;
 
-    if (tipEl.dataset.activeTitle !== title) {
-      tipEl.dataset.activeTitle = title;
-      $("floatTipTitle").textContent = title;
-      $("floatTipBody").textContent = body;
+    const key = title + "\u0000" + body;
+    if (tipEl.dataset.activeKey !== key) {
+      tipEl.dataset.activeKey = key;
+      if (tipTitle) tipTitle.textContent = title;
+      if (tipBody) tipBody.textContent = body;
       tipEl.classList.remove("show");
       clearTimeout(tipTimer);
       tipTimer = setTimeout(() => {
-        positionTip(e.clientX, e.clientY);
+        positionTip(mousePos.x, mousePos.y);
         tipEl.classList.add("show");
-      }, 220);
+      }, 240);
     } else if (tipEl.classList.contains("show")) {
-      positionTip(e.clientX, e.clientY);
+      positionTip(mousePos.x, mousePos.y);
     }
   });
 
-  document.addEventListener("mouseleave", () => {
-    clearTimeout(tipTimer);
-    tipEl.classList.remove("show");
-  });
+  document.addEventListener("mouseleave", hideTip);
+  document.addEventListener("mousedown", () => tipEl && tipEl.classList.remove("show"));
+  window.addEventListener("blur", hideTip);
 
-  // Wire UI handlers
-  $("btnRefresh").onclick = () => runAction("btnRefresh", () => refresh(true).then(() => ({ message: "Refreshed live WARP & IPv6 status." })), "...");
+  // ---------- Helpers ----------
+  function selectModePanel(mode) {
+    ["warp", "tor", "custom", "clean"].forEach((m) => {
+      const tab = $("tabMode" + m.charAt(0).toUpperCase() + m.slice(1));
+      const panel = $("panel" + m.charAt(0).toUpperCase() + m.slice(1));
+      const active = m === mode;
+      if (tab) {
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", active ? "true" : "false");
+      }
+      if (panel) panel.style.display = active ? "block" : "none";
+    });
+  }
 
-  // Multi-Egress Mode Handlers
-  $("tabModeWarp").onclick = () => {
-    $("panelWarp").style.display = "block";
-    $("panelTor").style.display = "none";
-    $("panelCustom").style.display = "none";
-    $("panelClean").style.display = "none";
-    document.querySelectorAll(".mode-tab").forEach(t => t.classList.remove("active"));
-    $("tabModeWarp").classList.add("active");
-    runAction("tabModeWarp", () => window.pywebview.api.set_egress_mode("warp"), "Switching to WARP...");
-  };
-  $("btnScopeIsolated").onclick = () => runAction("btnScopeIsolated", () => window.pywebview.api.set_warp_scope("isolated"), "Applying Isolated Scope...");
-  $("btnScopeTun").onclick = () => runAction("btnScopeTun", () => window.pywebview.api.set_warp_scope("tun"), "Applying TUN Scope...");
-  $("tabModeTor").onclick = () => {
-    $("panelWarp").style.display = "none";
-    $("panelTor").style.display = "block";
-    $("panelCustom").style.display = "none";
-    $("panelClean").style.display = "none";
-    document.querySelectorAll(".mode-tab").forEach(t => t.classList.remove("active"));
-    $("tabModeTor").classList.add("active");
-    runAction("tabModeTor", () => window.pywebview.api.set_egress_mode("tor"), "Activating Tor...");
-  };
-  $("tabModeCustom").onclick = () => {
-    $("panelWarp").style.display = "none";
-    $("panelTor").style.display = "none";
-    $("panelCustom").style.display = "block";
-    $("panelClean").style.display = "none";
-    document.querySelectorAll(".mode-tab").forEach(t => t.classList.remove("active"));
-    $("tabModeCustom").classList.add("active");
-    const addr = $("txtProxyAddr").value.trim() || "127.0.0.1:10808";
-    const ptype = $("selProxyType").value;
-    runAction("tabModeCustom", () => window.pywebview.api.set_egress_mode("custom", addr, ptype), "Applying Proxy...");
-  };
-  $("tabModeClean").onclick = () => {
-    $("panelWarp").style.display = "none";
-    $("panelTor").style.display = "none";
-    $("panelCustom").style.display = "none";
-    $("panelClean").style.display = "block";
-    document.querySelectorAll(".mode-tab").forEach(t => t.classList.remove("active"));
-    $("tabModeClean").classList.add("active");
-  };
+  function copyValue(value, label) {
+    const v = String(value == null ? "" : value);
+    const a = api();
+    if (!a) return;
+    if (!v.trim()) {
+      showToast("Nothing to copy for " + label + " yet.");
+      return;
+    }
+    Promise.resolve(a.copy_text(v)).then((r) => {
+      if (r && r.ok === false) {
+        showToast(r.message || "Copy failed.");
+        return;
+      }
+      const preview = v.length > 72 ? v.slice(0, 69) + "..." : v;
+      showToast(`Copied ${label}: ${preview}`);
+    }).catch((err) => showToast("Copy failed: " + err));
+  }
 
-  $("btnTorRotate").onclick = () => runAction("btnTorRotate", () => window.pywebview.api.rotate_tor_circuit(), "Rotating Tor Circuit...");
-  $("btnTorToggleService").onclick = () => {
-    const isRunning = state && state.egress && state.egress.tor_running;
-    runAction("btnTorToggleService", () => window.pywebview.api.toggle_tor_service(!isRunning), isRunning ? "Stopping Tor..." : "Starting Tor...");
-  };
+  function egressCopyValue() {
+    const s = state || {};
+    const w = s.warp || {};
+    const eg = s.egress || {};
+    const mode = String(eg.mode || "warp").toLowerCase();
+    if (mode === "warp" || mode === "clean") {
+      return { value: w.egress_v6 || w.adapter_v6 || "", label: "WARP egress IPv6" };
+    }
+    if (mode === "tor") {
+      return { value: eg.tor_exit_ip || (eg.tor_active ? eg.tor_target : ""), label: "Tor exit" };
+    }
+    const count = Number(eg.custom_pool_count || 0);
+    return {
+      value: count > 1 ? (eg.custom_current_node || eg.custom_proxy) : eg.custom_proxy,
+      label: "custom proxy route",
+    };
+  }
 
-  $("txtProxyAddr").oninput = () => { $("txtProxyAddr").dataset.userEdited = "true"; };
-  $("btnSaveCustomProxy").onclick = () => {
-    const addr = $("txtProxyAddr").value.trim() || "127.0.0.1:10808";
-    const ptype = $("selProxyType").value;
-    runAction("btnSaveCustomProxy", () => window.pywebview.api.set_egress_mode("custom", addr, ptype), "Saving Proxy...");
-  };
-  $("btnRotateCustomProxy").onclick = () => runAction("btnRotateCustomProxy", () => window.pywebview.api.rotate_custom_proxy(), "Cycling Node...");
+  function adapterCopyValue() {
+    const s = state || {};
+    const w = s.warp || {};
+    const eg = s.egress || {};
+    const mode = String(eg.mode || "warp").toLowerCase();
+    if (mode === "warp" || mode === "clean") {
+      const scope = String(eg.warp_scope || "isolated").toLowerCase();
+      if (scope === "tun") return { value: w.adapter_v6 || "", label: "WARP adapter IPv6" };
+      return { value: w.connected ? "127.0.0.1:40000" : "", label: "App-Only SOCKS5 endpoint" };
+    }
+    if (mode === "tor") {
+      return { value: eg.tor_active ? eg.tor_target : "", label: "Tor SOCKS5 endpoint" };
+    }
+    const count = Number(eg.custom_pool_count || 0);
+    return {
+      value: count > 1 ? (eg.custom_current_node || eg.custom_proxy) : eg.custom_proxy,
+      label: "custom proxy",
+    };
+  }
 
-  $("btnApplyCleanEndpoint").onclick = () => {
-    const ep = $("selCleanEndpoint").value;
-    if (!ep) return;
-    runAction("btnApplyCleanEndpoint", () => window.pywebview.api.set_clean_endpoint(ep), "Setting Endpoint...");
-  };
-  $("btnAutoHealEndpoint").onclick = () => runAction("btnAutoHealEndpoint", () => window.pywebview.api.auto_heal_endpoint(), "Healing Endpoint...");
-  $("btnResetCleanEndpoint").onclick = () => runAction("btnResetCleanEndpoint", () => window.pywebview.api.reset_clean_endpoint(), "Resetting...");
-  $("btnTestCleanPing").onclick = () => {
-    $("cleanPingResult").style.display = "block";
-    $("cleanPingResult").textContent = "Pinging endpoints in parallel...";
-    window.pywebview.api.test_clean_endpoints().then(res => {
-      if (res && res.endpoints) {
-        const lines = res.endpoints.map(r => `${r.endpoint} -> ${r.latency ? r.latency + 'ms' : 'TIMEOUT / BLOCKED'}`);
-        $("cleanPingResult").innerHTML = lines.join("<br/>");
-      } else {
-        $("cleanPingResult").textContent = (res && res.message) || "Test completed.";
+  function bindCardCopy(id, resolver) {
+    const el = $(id);
+    if (!el) return;
+    const run = () => {
+      const r = resolver();
+      copyValue(r.value, r.label);
+    };
+    el.addEventListener("click", run);
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        run();
       }
     });
+  }
+
+  // ---------- Header refresh ----------
+  $("btnRefresh").onclick = () => runAction(
+    "btnRefresh",
+    async () => {
+      await refresh(true);
+      const label = MODE_NAMES[currentMode()] || "egress";
+      return { message: `Refreshed live ${label} status.` };
+    },
+    "Refreshing..."
+  );
+
+  function modeSwitchArgs(mode) {
+    const eg = (state && state.egress) || {};
+    const savedProxy = typeof eg.custom_proxy === "string" && eg.custom_proxy.trim()
+      ? eg.custom_proxy.trim()
+      : "127.0.0.1:10808";
+    const savedType = String(eg.custom_type || "socks5").toLowerCase() === "http" ? "http" : "socks5";
+    if (mode === "custom") {
+      const addrEl = $("txtProxyAddr");
+      const typeSel = $("selProxyType");
+      const typed = addrEl && addrEl.dataset.userEdited ? (addrEl.value || "").trim() : "";
+      const chosenType = typeSel && typeSel.dataset.userEdited ? typeSel.value : "";
+      return [mode, typed || savedProxy, chosenType || savedType];
+    }
+    return [mode, savedProxy, savedType];
+  }
+
+  // ---------- Mode tabs ----------
+  $("tabModeWarp").onclick = () => {
+    selectModePanel("warp");
+    runAction("tabModeWarp", () => api().set_egress_mode(...modeSwitchArgs("warp")), "Switching to WARP...");
   };
-  $("btnLaunchDesktop").onclick = () => runAction("btnLaunchDesktop", () => window.pywebview.api.launch_desktop(), "Launching...");
-  $("btnLaunchCli").onclick = () => runAction("btnLaunchCli", () => window.pywebview.api.launch_cli(), "Opening...");
-  $("btnHop").onclick = () => runAction("btnHop", () => window.pywebview.api.hop_now(), "Rotating /64...");
+  $("tabModeTor").onclick = () => {
+    selectModePanel("tor");
+    runAction("tabModeTor", () => api().set_egress_mode(...modeSwitchArgs("tor")), "Activating Tor...");
+  };
+  $("tabModeCustom").onclick = () => {
+    selectModePanel("custom");
+    runAction("tabModeCustom", () => api().set_egress_mode(...modeSwitchArgs("custom")), "Applying Proxy...");
+  };
+  $("tabModeClean").onclick = () => {
+    selectModePanel("clean");
+    runAction("tabModeClean", () => api().set_egress_mode(...modeSwitchArgs("clean")), "Switching to Clean WARP...");
+  };
+
+  // ---------- WARP scope & controls ----------
+  $("btnScopeIsolated").onclick = () => runAction("btnScopeIsolated", () => api().set_warp_scope("isolated"), "Applying Isolated Scope...");
+  $("btnScopeTun").onclick = () => runAction("btnScopeTun", () => api().set_warp_scope("tun"), "Applying TUN Scope...");
+
+  $("btnHop").onclick = () => runAction("btnHop", () => api().hop_now(), "Rotating /64...");
   $("btnWarpToggle").onclick = () => {
-    const conn = state && state.warp && state.warp.connected;
-    runAction("btnWarpToggle", () => conn ? window.pywebview.api.warp_disconnect() : window.pywebview.api.warp_connect(), conn ? "Disconnecting..." : "Connecting...");
+    const connected = !!(state && state.warp && state.warp.connected);
+    runAction(
+      "btnWarpToggle",
+      () => (connected ? api().warp_disconnect() : api().warp_connect()),
+      connected ? "Disconnecting..." : "Connecting..."
+    );
   };
-  $("btnDeepReset").onclick = () => {
-    if (confirm("Deep Reset rotates your identity, keys, and clears transient cache. Your chat sessions are preserved. Proceed?")) {
-      runAction("btnDeepReset", () => window.pywebview.api.deep_reset_identity(), "Resetting Identity...");
+  $("btnRepairWarp").onclick = () => runAction("btnRepairWarp", () => api().repair_warp_connection(), "Fixing WARP Keys...");
+
+  // ---------- Tor controls ----------
+  $("btnTorRotate").onclick = () => runAction("btnTorRotate", () => api().rotate_tor_circuit(), "Rotating Tor Circuit...");
+  $("btnHeroTorRotate").onclick = () => runAction("btnHeroTorRotate", () => api().rotate_tor_circuit(), "Rotating Tor Circuit...");
+  $("btnTorToggleService").onclick = () => {
+    const isRunning = !!(state && state.egress && state.egress.tor_running);
+    runAction(
+      "btnTorToggleService",
+      () => api().toggle_tor_service(!isRunning),
+      isRunning ? "Stopping Tor..." : "Starting Tor..."
+    );
+  };
+
+  // ---------- Custom proxy controls ----------
+  $("txtProxyAddr").oninput = () => { $("txtProxyAddr").dataset.userEdited = "true"; };
+  $("selProxyType").onchange = () => { $("selProxyType").dataset.userEdited = "true"; };
+  $("btnSaveCustomProxy").onclick = () => {
+    const [mode, addr, ptype] = modeSwitchArgs("custom");
+    runAction("btnSaveCustomProxy", async () => {
+      const res = await api().set_egress_mode(mode, addr, ptype);
+      if (res && res.ok !== false) {
+        delete $("txtProxyAddr").dataset.userEdited;
+        delete $("selProxyType").dataset.userEdited;
+      }
+      return res;
+    }, "Saving Proxy...");
+  };
+  $("btnRotateCustomProxy").onclick = () => runAction("btnRotateCustomProxy", () => api().rotate_custom_proxy(), "Cycling Node...");
+  $("btnHeroCustomNext").onclick = () => runAction("btnHeroCustomNext", () => api().rotate_custom_proxy(), "Cycling Node...");
+
+  // ---------- Clean endpoint controls ----------
+  $("btnApplyCleanEndpoint").onclick = () => {
+    const ep = $("selCleanEndpoint").value;
+    if (!ep) {
+      showToast("Select a clean endpoint first.");
+      return;
+    }
+    runAction("btnApplyCleanEndpoint", () => api().set_clean_endpoint(ep), "Setting Endpoint...");
+  };
+  $("btnAutoHealEndpoint").onclick = () => runAction("btnAutoHealEndpoint", () => api().auto_heal_endpoint(), "Healing Endpoint...");
+  $("btnResetCleanEndpoint").onclick = () => runAction("btnResetCleanEndpoint", () => api().reset_clean_endpoint(), "Resetting...");
+  $("btnTestCleanPing").onclick = async () => {
+    const box = $("cleanPingResult");
+    const btn = $("btnTestCleanPing");
+    if (!box || !btn) return;
+    box.style.display = "block";
+    box.textContent = "Pinging clean endpoints in parallel...";
+    busyIds.add("btnTestCleanPing");
+    btn.disabled = true;
+    try {
+      const res = await api().test_clean_endpoints();
+      if (res && Array.isArray(res.endpoints)) {
+        box.textContent = res.endpoints.map((r) => {
+          const lat = Number(r.latency || 0);
+          return `${r.endpoint} -> ${lat > 0 ? lat + " ms" : "TIMEOUT / BLOCKED"}`;
+        }).join("\n");
+      } else {
+        box.textContent = (res && res.message) || "Test completed.";
+      }
+    } catch (err) {
+      box.textContent = "Ping test failed: " + err;
+      showToast("Ping test failed.");
+    } finally {
+      busyIds.delete("btnTestCleanPing");
+      btn.disabled = false;
     }
   };
-  $("btnRepairWarp").onclick = () => {
-    runAction("btnRepairWarp", () => window.pywebview.api.repair_warp_connection(), "Fixing WARP Keys...");
+
+  // ---------- Launch, identity reset & service repair ----------
+  $("btnLaunchDesktop").onclick = () => runAction("btnLaunchDesktop", () => api().launch_desktop(), "Launching...");
+  $("btnLaunchCli").onclick = () => runAction("btnLaunchCli", () => api().launch_cli(), "Opening...");
+
+  $("btnDeepReset").onclick = () => {
+    const mode = currentMode();
+    const actionText = mode === "tor"
+      ? "Clears transient OpenCode caches, resets blacklist/edge state, and rotates your Tor circuit for a fresh exit."
+      : mode === "custom"
+        ? "Clears transient OpenCode caches, resets blacklist/edge state, and switches to the next node in your custom proxy pool."
+        : "Clears transient OpenCode caches, resets the /64 blacklist and edge pin, repairs WARP keys, and rotates your WARP IPv6 identity.";
+    confirmDialog(
+      "Deep Reset Identity?",
+      `${actionText}\n\nYour OpenCode projects, chats, and sessions are preserved. Proceed?`,
+      () => runAction("btnDeepReset", () => api().deep_reset_identity(), "Resetting Identity...")
+    );
   };
-  $("btnFixService").onclick = () => {
-    runAction("btnFixService", () => window.pywebview.api.fix_opencode_service(), "Unblocking Ports...");
-  };
-  $("btnRerollEdge").onclick = () => runAction("btnRerollEdge", () => window.pywebview.api.reroll_edge(), "...");
-  $("edgeSelect").onchange = (e) => runAction("edgeSelect", () => window.pywebview.api.set_edge_override(e.target.value));
+  $("btnFixService").onclick = () => runAction("btnFixService", () => api().fix_opencode_service(), "Unblocking Ports...");
 
-  $("chkKeeper").onchange = (e) => runAction("chkKeeper", () => window.pywebview.api.toggle_worker("keeper", e.target.checked));
-  $("chkGuard").onchange = (e) => runAction("chkGuard", () => window.pywebview.api.toggle_worker("guard", e.target.checked));
-  $("chkServiceProxy").onchange = (e) => runAction("chkServiceProxy", () => window.pywebview.api.toggle_desktop_service_proxy(e.target.checked));
-  $("chkFirewall").onchange = (e) => runAction("chkFirewall", () => window.pywebview.api.toggle_firewall(e.target.checked));
-  $("chkStrict").onchange = (e) => runAction("chkStrict", () => window.pywebview.api.toggle_strict_mode(e.target.checked));
-  $("chkAutoResume").onchange = (e) => runAction("chkAutoResume", () => window.pywebview.api.toggle_auto_resume(e.target.checked));
-  $("chkAutostart").onchange = (e) => runAction("chkAutostart", () => window.pywebview.api.toggle_autostart(e.target.checked));
+  // ---------- Edge pinning (WARP / Clean lanes only) ----------
+  $("btnRerollEdge").onclick = () => runAction("btnRerollEdge", () => api().reroll_edge(), "Re-rolling Edge...");
+  $("edgeSelect").onchange = (e) => runAction("edgeSelect", () => api().set_edge_override(e.target.value));
 
-  $("cardEgress").onclick = () => state && state.warp.egress_v6 && window.pywebview.api.copy_text(state.warp.egress_v6).then((r) => showToast(r.message));
-  $("cardAdapter").onclick = () => state && state.warp.adapter_v6 && window.pywebview.api.copy_text(state.warp.adapter_v6).then((r) => showToast(r.message));
+  // ---------- Toggle switches ----------
+  $("chkKeeper").onchange = (e) => runAction("chkKeeper", () => api().toggle_worker("keeper", e.target.checked));
+  $("chkGuard").onchange = (e) => runAction("chkGuard", () => api().toggle_worker("guard", e.target.checked));
+  $("chkServiceProxy").onchange = (e) => runAction("chkServiceProxy", () => api().toggle_desktop_service_proxy(e.target.checked));
+  $("chkFirewall").onchange = (e) => runAction("chkFirewall", () => api().toggle_firewall(e.target.checked));
+  $("chkStrict").onchange = (e) => runAction("chkStrict", () => api().toggle_strict_mode(e.target.checked));
+  $("chkAutoResume").onchange = (e) => runAction("chkAutoResume", () => api().toggle_auto_resume(e.target.checked));
+  $("chkAutostart").onchange = (e) => runAction("chkAutostart", () => api().toggle_autostart(e.target.checked));
 
+  // ---------- Card click-to-copy ----------
+  bindCardCopy("cardEgress", egressCopyValue);
+  bindCardCopy("cardAdapter", adapterCopyValue);
+
+  // ---------- Logs & maintenance ----------
   document.querySelectorAll(".tab").forEach((tab) => {
     tab.onclick = () => {
       document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
       tab.classList.add("active");
-      activeTab = tab.getAttribute("data-tab");
+      activeTab = tab.getAttribute("data-tab") || "guard";
       renderLogs();
     };
   });
-
-  $("btnClearBlacklist").onclick = () => runAction("btnClearBlacklist", () => window.pywebview.api.clear_blacklist());
-  $("btnCopyLog").onclick = () => window.pywebview.api.copy_text($("logBox").textContent).then((r) => showToast(r.message));
-  $("btnOpenFolder").onclick = () => window.pywebview.api.open_logs_folder();
-  $("btnCopyDiag").onclick = () => state && window.pywebview.api.copy_text(JSON.stringify(state, null, 2)).then((r) => showToast("Copied full diagnostic JSON."));
-  $("btnInstallRepair").onclick = () => runAction("btnInstallRepair", () => window.pywebview.api.install_or_repair(), "Repairing...");
+  $("btnClearBlacklist").onclick = () => runAction("btnClearBlacklist", () => api().clear_blacklist());
+  $("btnCopyLog").onclick = () => {
+    const txt = ($("logBox") && $("logBox").textContent) || "";
+    copyValue(txt, activeTab === "blacklist" ? "blacklist" : `${activeTab} log`);
+  };
+  $("btnOpenFolder").onclick = () => {
+    const a = api();
+    if (!a) return;
+    Promise.resolve(a.open_logs_folder()).catch((err) => showToast("Error: " + err));
+  };
+  $("btnCopyDiag").onclick = () => {
+    const a = api();
+    if (!a) return;
+    if (!state) {
+      showToast("No state available yet.");
+      return;
+    }
+    Promise.resolve(a.copy_text(JSON.stringify(state, null, 2))).then((r) => {
+      if (r && r.ok === false) showToast(r.message || "Copy failed.");
+      else showToast("Copied full diagnostic JSON.");
+    }).catch((err) => showToast("Copy failed: " + err));
+  };
+  $("btnInstallRepair").onclick = () => runAction("btnInstallRepair", () => api().install_or_repair(), "Repairing...");
+  $("btnOpenCodeSite").onclick = async () => {
+    const a = api();
+    if (!a) return;
+    try {
+      const res = await a.open_external_url("https://opencode.ai");
+      if (res && res.message) showToast(res.message);
+    } catch (err) {
+      showToast("Could not open browser: " + (err && err.message ? err.message : err));
+    }
+  };
   $("btnUninstall").onclick = () => {
     confirmDialog(
       "Uninstall Opencode Unlimited?",
-      "This removes background tasks, proxy overrides from service.json, shims, PATH entry, and %LOCALAPPDATA%\\opencode-unlimited. Your OpenCode projects, sessions, and Cloudflare WARP app remain untouched.",
-      () => runAction("btnUninstall", () => window.pywebview.api.uninstall_all(), "Removing...")
+      "This stops Keeper & Guard, removes scheduled tasks, restores OpenCode Desktop's service to direct egress, clears PATH shims, removes the firewall rule, disconnects WARP, and deletes %LOCALAPPDATA%\\opencode-unlimited.\n\nYour OpenCode projects, chats, and sessions are untouched.",
+      () => runAction("btnUninstall", () => api().uninstall_all(), "Removing...")
     );
   };
 
+  // ---------- Lifecycle & polling ----------
   let isPollerStarted = false;
   function startLifecycle() {
-    if (isPollerStarted) return;
+    if (isPollerStarted || !api()) return;
     isPollerStarted = true;
     refresh(true);
     setInterval(() => refresh(false), 3000);
   }
 
-  // Handle immediate injection, pywebviewready event, and fallback interval
-  if (window.pywebview && window.pywebview.api) {
+  window.addEventListener("pywebviewready", startLifecycle);
+  if (api()) {
     startLifecycle();
   } else {
-    window.addEventListener("pywebviewready", startLifecycle);
     let attempts = 0;
     const pollTimer = setInterval(() => {
       attempts++;
-      if (window.pywebview && window.pywebview.api) {
+      if (api()) {
         clearInterval(pollTimer);
         startLifecycle();
-      } else if (attempts >= 15) {
+      } else if (attempts >= 100) {
         clearInterval(pollTimer);
       }
     }, 200);
   }
+
 </script>
 </body>
 </html>

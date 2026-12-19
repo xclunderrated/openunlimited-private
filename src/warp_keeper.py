@@ -1,12 +1,16 @@
-"""Windows WARP keeper: enforces TUN mode and auto-repairs WARP connections."""
+"""Windows WARP keeper: enforces the configured WARP scope and auto-repairs connections."""
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
+import threading
 import time
 
 from ouc_common import (
+    KEEPER_DIR,
     KEEPER_LOG_FILE,
     SERVICE_PROXY_PORT,
     acquire_mutex,
@@ -16,116 +20,263 @@ from ouc_common import (
     get_warp_local_v6,
     is_admin,
     is_keeper_paused,
+    named_mutex_lock,
+    run_hidden,
     run_warp,
+    state_file_lock,
+    warp_apply_scope,
+    warp_reregister,
+    warp_scope_ready,
     warp_status,
+    write_json_atomic,
 )
 from ouc_firewall import install_killswitch, is_killswitch_installed
 from zen_proxy import start_proxy_server
 
 TICK_SECONDS = 45
+REPAIR_STATE_FILE = KEEPER_DIR / "repair_state.json"
+BACKOFF_BASE_SECONDS = 60
+BACKOFF_MAX_SECONDS = 600
+WARP_SERVICE_NAME = "CloudflareWARP"
 
 
-def ensure_connected(warp_bin: str | None = None) -> bool:
-    """Verify WARP connection based on active scope (isolated proxy or full TUN)."""
+def _scope() -> str:
+    try:
+        from proxy_chain import get_egress_config
+        scope = str(get_egress_config().get("warp_scope", "isolated") or "isolated").strip().lower()
+        return "tun" if scope == "tun" else "isolated"
+    except Exception:
+        return "isolated"
+
+
+def _egress_mode() -> str:
+    try:
+        from proxy_chain import get_egress_config
+        mode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
+        return mode if mode in ("warp", "clean", "tor", "custom") else "warp"
+    except Exception:
+        return "warp"
+
+
+def _ready(warp_bin: str, scope: str) -> bool:
+    """True only when WARP is connected AND usable in the requested scope."""
+    try:
+        return bool(warp_scope_ready(warp_bin, scope, check_socks=True))
+    except Exception:
+        return False
+
+
+def _wait_ready(warp_bin: str, scope: str, seconds: float) -> bool:
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        if _ready(warp_bin, scope):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.8)
+
+
+def _ensure_warp_service() -> None:
+    """Make sure the Windows WARP service is running when possible."""
+    try:
+        res = run_hidden(["sc.exe", "query", WARP_SERVICE_NAME], timeout=5.0)
+        out = (res.stdout or "") + ("\n" + res.stderr if res.stderr else "")
+        # Service state code 4 = RUNNING (language independent).
+        if res.returncode == 0 and re.search(r"STATE\s*:\s*4\b", out, re.IGNORECASE):
+            return
+        if res.returncode == 0 or "STOPPED" in out.upper():
+            run_hidden(["sc.exe", "start", WARP_SERVICE_NAME], timeout=10.0)
+            time.sleep(1.0)
+    except Exception:
+        pass
+
+
+def _load_repair_state() -> dict:
+    try:
+        if REPAIR_STATE_FILE.is_file():
+            data = json.loads(REPAIR_STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_repair_state(state: dict) -> None:
+    try:
+        with state_file_lock():
+            write_json_atomic(REPAIR_STATE_FILE, state)
+    except Exception:
+        pass
+
+
+def _backoff_remaining(scope: str) -> float:
+    st = _load_repair_state()
+    if str(st.get("scope", "")) != scope:
+        return 0.0
+    try:
+        next_ts = float(st.get("next_attempt_ts", 0) or 0)
+    except Exception:
+        next_ts = 0.0
+    return max(0.0, next_ts - time.time())
+
+
+def _record_success(scope: str) -> None:
+    st = _load_repair_state()
+    if (
+        st.get("scope") == scope
+        and int(st.get("failures", 0) or 0) == 0
+        and float(st.get("next_attempt_ts", 0) or 0) == 0.0
+    ):
+        return
+    _save_repair_state(
+        {
+            "scope": scope,
+            "failures": 0,
+            "next_attempt_ts": 0,
+            "last_success": time.time(),
+        }
+    )
+
+
+def _record_failure(scope: str, message: str) -> None:
+    st = _load_repair_state()
+    prev = int(st.get("failures", 0) or 0) if str(st.get("scope", "")) == scope else 0
+    failures = prev + 1
+    delay = min(BACKOFF_BASE_SECONDS * (2 ** max(0, failures - 1)), BACKOFF_MAX_SECONDS)
+    _save_repair_state(
+        {
+            "scope": scope,
+            "failures": failures,
+            "next_attempt_ts": time.time() + delay,
+            "last_failure": time.time(),
+            "last_error": message[:300],
+        }
+    )
+    append_log(
+        KEEPER_LOG_FILE,
+        f"WARP repair failed ({scope}, {failures}x) — backing off {int(delay)}s: {message[:160]}",
+    )
+
+
+def _repair_scope(warp_bin: str, scope: str) -> bool:
+    """Repair WARP in the given scope using progressively stronger steps.
+
+    Always starts with the cheapest non-destructive steps and only rotates
+    credentials/re-registers when lighter repairs fail. Caller holds the
+    OpencodeUnlimitedWarpOp mutex.
+    """
+    if _ready(warp_bin, scope):
+        return True
+
+    append_log(KEEPER_LOG_FILE, f"WARP ({scope}) not ready — applying scope / reconnect")
+    # 1. Make sure mode/port/protocol matches the configured scope, then connect.
+    warp_apply_scope(warp_bin, scope, set_protocol=False)
+    if _wait_ready(warp_bin, scope, 3.0):
+        append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by scope/connect ✓")
+        return True
+    run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+    if _wait_ready(warp_bin, scope, 8.0):
+        append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by reconnect ✓")
+        return True
+
+    # 2. Reset endpoint, force WireGuard, rotate keys; no registration churn yet.
+    append_log(KEEPER_LOG_FILE, f"WARP ({scope}) still down — resetting endpoint & rotating keys")
+    run_warp(["disconnect"], warp_bin=warp_bin, timeout=10.0)
+    run_warp(["tunnel", "endpoint", "reset"], warp_bin=warp_bin, timeout=10.0)
+    run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=warp_bin, timeout=10.0)
+    run_warp(["tunnel", "rotate-keys"], warp_bin=warp_bin, timeout=12.0)
+    warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
+    run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+    if _wait_ready(warp_bin, scope, 9.0):
+        append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by key rotation ✓")
+        return True
+
+    # 3. Fresh registration (handles "Old registration is still around" and
+    #    transient WARP API errors). Re-assert the scope afterwards.
+    append_log(KEEPER_LOG_FILE, f"WARP ({scope}) still down — re-registering")
+    ok, msg = warp_reregister(warp_bin, max_attempts=2)
+    if ok:
+        warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
+        run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+        if _wait_ready(warp_bin, scope, 10.0):
+            append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by re-registration ✓")
+            return True
+        last_err = "scope still not ready after re-registration"
+    else:
+        last_err = f"registration failed: {msg}"
+        # Best-effort: auto-heal endpoint once, then reconcile registration.
+        try:
+            from clean_endpoint import auto_heal_warp_endpoint
+            heal_ok, heal_msg = auto_heal_warp_endpoint(timeout=1.0)
+            append_log(KEEPER_LOG_FILE, f"WARP endpoint auto-heal: {heal_msg}")
+            if heal_ok:
+                warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
+                run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+                if _wait_ready(warp_bin, scope, 6.0):
+                    append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by endpoint heal ✓")
+                    return True
+        except Exception as exc:
+            last_err = f"{last_err}; heal error: {exc}"
+        # Never leave WARP disconnected if any old registration is still usable.
+        try:
+            run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+        except Exception:
+            pass
+
+    append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repair incomplete: {last_err}")
+    return False
+
+
+def ensure_connected(warp_bin: str | None = None, force: bool = False) -> bool:
+    """Verify/repair WARP in the configured scope (isolated proxy or full TUN).
+
+    Uses a cross-process mutex and persistent exponential backoff so repeated
+    failure ticks (or proxy auto-heal on every request) cannot cause WARP
+    disconnect/re-registration storms. Pass force=True for explicit user actions.
+    """
     if not warp_bin:
         warp_bin = find_warp_cli()
     if not warp_bin:
         return False
-
-    scope = "isolated"
-    try:
-        from proxy_chain import get_egress_config
-        scope = get_egress_config().get("warp_scope", "isolated")
-    except Exception:
-        pass
-
-    connected, mode, _ = warp_status(warp_bin)
-    if scope == "isolated":
-        run_warp(["proxy", "port", "40000"], warp_bin=warp_bin)
-        run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=warp_bin)
-        if mode and "proxy" not in mode.lower():
-            run_warp(["mode", "proxy"], warp_bin=warp_bin)
-        elif not mode:
-            run_warp(["mode", "proxy"], warp_bin=warp_bin)
-
-        if connected:
-            return True
-        run_warp(["connect"], warp_bin=warp_bin)
-        time.sleep(2)
-        connected, _, _ = warp_status(warp_bin)
-        if connected:
-            return True
-
-        # If still not connected, rotate keys, set WireGuard protocol, and clear endpoint overrides
-        append_log(KEEPER_LOG_FILE, "isolated tunnel not connected — rotating keys & setting WireGuard protocol")
-        run_warp(["tunnel", "endpoint", "reset"], warp_bin=warp_bin)
-        run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=warp_bin)
-        run_warp(["tunnel", "rotate-keys"], warp_bin=warp_bin)
-        run_warp(["mode", "proxy"], warp_bin=warp_bin)
-        run_warp(["proxy", "port", "40000"], warp_bin=warp_bin)
-        run_warp(["connect"], warp_bin=warp_bin)
-        time.sleep(2)
-        connected, _, _ = warp_status(warp_bin)
-        if connected:
-            return True
-
-        # If still failing, re-register
-        append_log(KEEPER_LOG_FILE, "re-registering isolated tunnel")
-        run_warp(["disconnect"], warp_bin=warp_bin)
-        run_warp(["registration", "delete"], warp_bin=warp_bin)
-        rc, msg = run_warp(["registration", "new"], warp_bin=warp_bin)
-        if rc != 0:
-            append_log(KEEPER_LOG_FILE, f"isolated registration new failed: {msg}")
-            try:
-                from clean_endpoint import auto_heal_warp_endpoint
-                heal_ok, heal_msg = auto_heal_warp_endpoint()
-                append_log(KEEPER_LOG_FILE, f"clean endpoint heal: {heal_msg}")
-            except Exception:
-                pass
-
-        run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=warp_bin)
-        run_warp(["mode", "proxy"], warp_bin=warp_bin)
-        run_warp(["proxy", "port", "40000"], warp_bin=warp_bin)
-        run_warp(["connect"], warp_bin=warp_bin)
-        time.sleep(3)
-        connected, _, _ = warp_status(warp_bin)
-        return connected
-
-    # Full System TUN mode (only when scope is explicitly set to full TUN)
-    run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=warp_bin)
-    if mode and "warp" not in mode.lower():
-        run_warp(["mode", "warp"], warp_bin=warp_bin)
-    elif not mode:
-        run_warp(["mode", "warp"], warp_bin=warp_bin)
-
-    if connected and get_warp_local_v6():
+    scope = _scope()
+    if _ready(warp_bin, scope):
+        _record_success(scope)
         return True
 
-    run_warp(["connect"], warp_bin=warp_bin)
-    time.sleep(4)
-    connected, _, _ = warp_status(warp_bin)
-    if connected and get_warp_local_v6():
-        append_log(KEEPER_LOG_FILE, "reconnected existing registration")
-        return True
-
-    append_log(KEEPER_LOG_FILE, "tunnel dead — rotating keys & registration to repair")
-    run_warp(["tunnel", "endpoint", "reset"], warp_bin=warp_bin)
-    run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=warp_bin)
-    run_warp(["tunnel", "rotate-keys"], warp_bin=warp_bin)
-    run_warp(["disconnect"], warp_bin=warp_bin)
-    run_warp(["registration", "delete"], warp_bin=warp_bin)
-    rc, msg = run_warp(["registration", "new"], warp_bin=warp_bin)
-    if rc != 0:
-        append_log(KEEPER_LOG_FILE, f"registration new failed: {msg}")
+    if not force and _backoff_remaining(scope) > 0:
         return False
 
-    run_warp(["mode", "warp"], warp_bin=warp_bin)
-    run_warp(["connect"], warp_bin=warp_bin)
-    time.sleep(5)
-    connected, _, _ = warp_status(warp_bin)
-    ok = connected and bool(get_warp_local_v6())
-    append_log(KEEPER_LOG_FILE, "tunnel repaired ✓" if ok else "repair still waiting for IPv6")
-    return ok
+    with named_mutex_lock("OpencodeUnlimitedWarpOp", timeout=35.0) as acquired:
+        if not acquired:
+            # Another process/thread is already repairing WARP.
+            return _ready(warp_bin, scope)
+        if _ready(warp_bin, scope):
+            _record_success(scope)
+            return True
+        if not force and _backoff_remaining(scope) > 0:
+            return False
+        _ensure_warp_service()
+        ok = _repair_scope(warp_bin, scope)
+        if ok:
+            _record_success(scope)
+            return True
+        # Capture a compact diagnostic for the persistent backoff state.
+        try:
+            _, _, detail = warp_status(warp_bin)
+        except Exception:
+            detail = "unknown"
+        _record_failure(scope, detail or "WARP not ready")
+        return False
+
+
+def _ensure_tor_mode() -> None:
+    """Keep managed portable Tor healthy when Tor egress mode is active."""
+    try:
+        from tor_manager import ensure_portable_tor_healthy
+        ensure_portable_tor_healthy()
+    except Exception as exc:
+        append_log(KEEPER_LOG_FILE, f"tor keeper check error: {exc}")
 
 
 def main() -> int:
@@ -135,36 +286,52 @@ def main() -> int:
         return 0
 
     warp_bin = find_warp_cli()
-    append_log(KEEPER_LOG_FILE, f"keeper up (tick={TICK_SECONDS}s, warp={'found' if warp_bin else 'none'})")
+    append_log(
+        KEEPER_LOG_FILE,
+        f"keeper up (tick={TICK_SECONDS}s, scope={_scope()}, warp={'found' if warp_bin else 'none'})",
+    )
 
     # 1. ALWAYS start the desktop/service proxy on port 41987 first so OpenCode can route in all modes
     proxy_srv = None
     try:
         proxy_srv, bound_port, edge = start_proxy_server(SERVICE_PROXY_PORT)
-        append_log(KEEPER_LOG_FILE, f"desktop/service proxy listening on 127.0.0.1:{bound_port} (edge={edge})")
+        append_log(
+            KEEPER_LOG_FILE,
+            f"desktop/service proxy listening on 127.0.0.1:{bound_port} (edge={edge})",
+        )
     except Exception as exc:
         append_log(KEEPER_LOG_FILE, f"service proxy bind failed on port {SERVICE_PROXY_PORT}: {exc}")
 
-    # On startup, allow network interface initialization if booting and warp is installed
-    if warp_bin:
-        for _ in range(6):
+    # On startup, allow network interface / WARP service initialization only
+    # when WARP/Clean is the active egress mode (never touch WARP in Tor/Custom).
+    startup_mode = "warp"
+    try:
+        from proxy_chain import get_egress_config
+        startup_mode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
+    except Exception:
+        pass
+    if warp_bin and startup_mode in ("warp", "clean"):
+        _ensure_warp_service()
+        for _ in range(4):
             rc, _ = run_warp(["status"], warp_bin=warp_bin, timeout=8.0)
             if rc == 0:
                 break
-            time.sleep(8)
+            time.sleep(4)
 
+    # Bring WARP up immediately on the first loop iteration (no initial delay).
+    first_tick = True
     while True:
         try:
             mode = "warp"
             try:
                 from proxy_chain import get_egress_config
-                mode = get_egress_config().get("mode", "warp")
+                mode = str(get_egress_config().get("mode", "warp") or "warp").lower()
             except Exception:
                 pass
 
             if mode in ("warp", "clean"):
                 if warp_bin and not is_keeper_paused():
-                    ensure_connected(warp_bin)
+                    ensure_connected(warp_bin, force=first_tick)
                     if is_admin() and (
                         os.environ.get("OUC_FIREWALL_KILLSWITCH") == "1"
                         or is_killswitch_installed()
@@ -172,15 +339,11 @@ def main() -> int:
                         if not is_killswitch_installed():
                             install_killswitch()
             elif mode == "tor":
-                # Ensure Tor daemon is healthy if managed
-                try:
-                    from tor_manager import get_active_tor_target, is_portable_tor_running, start_portable_tor
-                    if not get_active_tor_target() and is_portable_tor_running():
-                        start_portable_tor()
-                except Exception:
-                    pass
+                if not is_keeper_paused():
+                    _ensure_tor_mode()
         except Exception as exc:
             append_log(KEEPER_LOG_FILE, f"keeper error: {exc}")
+        first_tick = False
         time.sleep(TICK_SECONDS)
 
 

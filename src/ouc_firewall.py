@@ -71,11 +71,18 @@ def remove_killswitch() -> tuple[bool, str]:
     """Remove any OUC_LEAKGUARD firewall rules."""
     if not is_admin():
         return False, "administrator privileges required to remove firewall rules"
-    run_hidden(
-        ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={CLI_RULE_NAME}"],
-        timeout=8.0,
-    )
-    return True, f"removed rule {CLI_RULE_NAME}"
+    try:
+        if not is_killswitch_installed():
+            return True, f"no rule {CLI_RULE_NAME} to remove"
+        res = run_hidden(
+            ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={CLI_RULE_NAME}"],
+            timeout=8.0,
+        )
+    except Exception as exc:
+        return False, f"failed removing rule {CLI_RULE_NAME}: {exc}"
+    if res.returncode == 0:
+        return True, f"removed rule {CLI_RULE_NAME}"
+    return False, (res.stderr or res.stdout).strip() or "netsh failed"
 
 
 def main() -> int:

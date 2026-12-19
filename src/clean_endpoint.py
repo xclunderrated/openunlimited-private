@@ -51,17 +51,21 @@ def test_endpoint_latency(endpoint: str, timeout: float = 1.5) -> float | None:
         if is_win
         else ["ping", "-c", "1", "-W", str(max(1, int(timeout))), host]
     )
+    t0 = time.perf_counter()
+    proc = None
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 0.5)
-        if proc.returncode == 0:
-            m = re.search(r"time[=<](\d+(?:\.\d+)?)\s*ms", proc.stdout, re.IGNORECASE)
-            if m:
-                return round(float(m.group(1)), 1)
-            return 1.0
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 1.5)
     except Exception:
-        pass
+        proc = None
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    if proc is not None and proc.returncode == 0:
+        m = re.search(r"time[=<]\s*(\d+(?:\.\d+)?)\s*ms", proc.stdout, re.IGNORECASE)
+        if m:
+            return round(float(m.group(1)), 1)
+        # Non-English ping output: use wall-clock time as a comparable proxy.
+        return round(elapsed_ms, 1)
 
-    # Fallback to TCP ping if ICMP is dropped by local policy
+    # Fallback to TCP connect timing if ICMP is dropped by local policy
     t0 = time.perf_counter()
     try:
         with socket.create_connection((host, 80), timeout=timeout):

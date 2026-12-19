@@ -1,4 +1,4 @@
-"""Opencode Unlimited — Control Center GUI (Made by Avatar)."""
+"""Opencode Unlimited — Control Center GUI (Made by cluWu)."""
 
 from __future__ import annotations
 
@@ -55,14 +55,20 @@ from ouc_common import (
     is_cloudflare_v6,
     is_keeper_paused,
     keeper_pause_ctx,
+    named_mutex_lock,
     normalize_v6_64,
     run_hidden,
     run_warp,
+    state_file_lock,
+    warp_apply_scope,
+    warp_reregister,
+    warp_scope_ready,
     warp_status,
+    write_json_atomic,
 )
 from ouc_firewall import install_killswitch, is_killswitch_installed, remove_killswitch
 
-WINDOW_TITLE = "Opencode Unlimited v2.4.0 — Made by Avatar"
+WINDOW_TITLE = "Opencode Unlimited v2.4.0 — Made by cluWu"
 DETACHED_PROCESS = 0x00000008
 _WORKER_FILES = (
     "ouc_common.py",
@@ -76,6 +82,7 @@ _WORKER_FILES = (
     "tor_manager.py",
     "proxy_chain.py",
     "clean_endpoint.py",
+    "auto_resume.py",
 )
 _SERVICE_ENV_KEYS = (
     "HTTPS_PROXY",
@@ -87,10 +94,53 @@ _SERVICE_ENV_KEYS = (
 )
 
 
+def _opencode_desktop_running() -> bool:
+    """Return True only when an OpenCode Desktop GUI process is actually running."""
+    try:
+        import psutil
+        for p in psutil.process_iter(["name", "exe"]):
+            try:
+                name = (p.info.get("name") or "").lower()
+                exe = (p.info.get("exe") or "").lower()
+                if BRAND in exe:
+                    continue
+                if "opencode-desktop" in name:
+                    return True
+                if name == "opencode.exe" and "ai.opencode.desktop" in exe:
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
+def _find_existing_window() -> int:
+    """Find the control-center window; use c_void_p restype so 64-bit HWNDs are not truncated."""
+    try:
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user32.FindWindowW.restype = ctypes.c_void_p
+        return int(user32.FindWindowW(None, WINDOW_TITLE) or 0)
+    except Exception:
+        return 0
+
+
+def _focus_existing_window(hwnd: int) -> None:
+    try:
+        user32 = ctypes.windll.user32
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        user32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # SW_RESTORE
+        user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+    except Exception:
+        pass
+
+
 def _enable_dark_titlebar() -> None:
     """Apply native Windows 10/11 dark mode to the PyWebView window frame."""
     try:
-        hwnd = ctypes.windll.user32.FindWindowW(None, WINDOW_TITLE)
+        hwnd = _find_existing_window()
         if not hwnd:
             return
         val = ctypes.c_int(1)
@@ -171,11 +221,33 @@ def _find_pythonw() -> str | None:
         exe = Path(sys.executable)
         pw = exe.with_name("pythonw.exe")
         return str(pw if pw.is_file() else exe)
-    for cmd in ("pythonw.exe", "python.exe"):
-        found = shutil.which(cmd)
-        if found and "WindowsApps" not in found:
-            return found
+    # The frozen bundle ships psutil and every worker module. Never prefer an
+    # arbitrary system Python here: it may lack dependencies. Callers fall
+    # back to `sys.executable --worker <name>` when this returns None.
     return None
+
+
+# Short-lived TTL cache for slow, read-only probes used by the 3s status poll.
+_PROBE_LOCK = threading.Lock()
+_PROBE_CACHE: dict[str, tuple[float, object]] = {}
+
+
+def _cached_probe(key: str, ttl: float, fn, force: bool = False):
+    now = time.time()
+    if not force:
+        with _PROBE_LOCK:
+            hit = _PROBE_CACHE.get(key)
+            if hit is not None and (now - hit[0]) < ttl:
+                return hit[1]
+    value = fn()
+    with _PROBE_LOCK:
+        _PROBE_CACHE[key] = (time.time(), value)
+    return value
+
+
+def _clear_probe_cache() -> None:
+    with _PROBE_LOCK:
+        _PROBE_CACHE.clear()
 
 
 def _deploy_scripts_and_shims() -> dict[str, str]:
@@ -190,27 +262,9 @@ def _deploy_scripts_and_shims() -> dict[str, str]:
         if src.is_file():
             shutil.copy2(src, SCRIPTS_DIR / fname)
 
-    py_exe = shutil.which("python.exe")
-    if py_exe and "WindowsApps" in py_exe:
-        py_exe = None
-    if not getattr(sys, "frozen", False):
-        py_exe = sys.executable
-
-    if py_exe:
-        pyw_exe = str(Path(py_exe).with_name("pythonw.exe"))
-        if not Path(pyw_exe).is_file():
-            pyw_exe = py_exe
-        wrappers = {
-            "opencode.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "zen_lane.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
-            "opencode-desktop.cmd": f'@echo off\r\nstart "" "{pyw_exe}" "{SCRIPTS_DIR / "zen_lane.py"}" --ouc-desktop %*\r\n',
-            "opencode-unlimited-hop.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "zen_hop.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
-            "opencode-unlimited-doctor.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "doctor.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
-            "opencode-unlimited-keeper.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "warp_keeper.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
-            "opencode-unlimited-guard.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "zen_guard.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
-        }
-        for name, content in wrappers.items():
-            (BIN_DIR / name).write_text(content, encoding="ascii")
-    elif getattr(sys, "frozen", False):
+    if getattr(sys, "frozen", False):
+        # Self-contained frozen install: wrappers re-enter this executable so
+        # they never depend on a system Python or external script files.
         exe = sys.executable
         wrappers = {
             "opencode.cmd": f'@echo off\r\n"{exe}" --lane %*\r\nexit /b %ERRORLEVEL%\r\n',
@@ -219,6 +273,22 @@ def _deploy_scripts_and_shims() -> dict[str, str]:
             "opencode-unlimited-doctor.cmd": f'@echo off\r\n"{exe}" --doctor %*\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-unlimited-keeper.cmd": f'@echo off\r\n"{exe}" --worker keeper\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-unlimited-guard.cmd": f'@echo off\r\n"{exe}" --worker guard\r\nexit /b %ERRORLEVEL%\r\n',
+        }
+        for name, content in wrappers.items():
+            (BIN_DIR / name).write_text(content, encoding="ascii")
+    else:
+        # CLI wrappers need a console interpreter; pythonw.exe would hide all output.
+        console = Path(sys.executable).with_name("python.exe")
+        py_exe = str(console) if console.is_file() else sys.executable
+        pyw_candidate = str(Path(py_exe).with_name("pythonw.exe"))
+        pyw_exe = pyw_candidate if Path(pyw_candidate).is_file() else py_exe
+        wrappers = {
+            "opencode.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "zen_lane.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
+            "opencode-desktop.cmd": f'@echo off\r\nstart "" "{pyw_exe}" "{SCRIPTS_DIR / "zen_lane.py"}" --ouc-desktop %*\r\n',
+            "opencode-unlimited-hop.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "zen_hop.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
+            "opencode-unlimited-doctor.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "doctor.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
+            "opencode-unlimited-keeper.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "warp_keeper.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
+            "opencode-unlimited-guard.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "zen_guard.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
         }
         for name, content in wrappers.items():
             (BIN_DIR / name).write_text(content, encoding="ascii")
@@ -261,33 +331,92 @@ def _user_path_has_bin() -> bool:
 
 
 class AvatarControlApi:
-    """Backend controller exposed to the Avatar WebView2 UI."""
+    """Backend controller exposed to the Control Center WebView2 UI."""
 
-    def __init__(self) -> None:
+    def __init__(self, background: bool = True) -> None:
         ensure_dirs()
+        self._background = background
         self._egress_lock = threading.Lock()
         self._egress_v6 = ""
         self._egress_checking = False
         self._last_egress_ts = 0.0
         self._last_local_v6 = ""
+        self._tor_exit = {"ip": "", "family": "", "target": "", "error": ""}
+        self._tor_exit_checking = False
+        self._last_tor_ts = 0.0
+        self._last_tor_target = ""
         self._edge_pool: list[str] = []
         self._action_lock = threading.Lock()
-        self._refresh_egress_async(force=True)
-        self._refresh_pool_async()
-        self._auto_heal_warp_startup()
+        self._state_lock = threading.Lock()
+        self._state_cache: dict | None = None
+        self._local_proxy_srv = None
+        if background:
+            self._refresh_egress_async(force=True)
+            self._refresh_pool_async()
+            self._auto_heal_warp_startup()
+
+    def _ensure_service_proxy(self) -> bool:
+        """Make sure the local desktop/service proxy is listening on port 41987."""
+        if _port_open(SERVICE_PROXY_PORT):
+            return True
+        if self._local_proxy_srv is None:
+            self.toggle_worker("keeper", True)
+            for _ in range(24):
+                time.sleep(0.25)
+                if _port_open(SERVICE_PROXY_PORT):
+                    return True
+            # Fallback: host the service proxy inside the UI process if the
+            # background keeper could not start (keeps Desktop wired & working).
+            try:
+                from zen_proxy import start_proxy_server
+                srv, port, _edge = start_proxy_server(SERVICE_PROXY_PORT)
+                self._local_proxy_srv = srv
+                if port == SERVICE_PROXY_PORT and _port_open(SERVICE_PROXY_PORT):
+                    return True
+            except Exception:
+                pass
+        return _port_open(SERVICE_PROXY_PORT)
 
     def _auto_heal_warp_startup(self) -> None:
         def _check_and_heal() -> None:
             time.sleep(2.5)
+            emode = "warp"
+            scope = "isolated"
+            try:
+                from proxy_chain import get_egress_config
+                cfg = get_egress_config()
+                emode = str(cfg.get("mode", "warp") or "warp").lower()
+                scope = "tun" if str(cfg.get("warp_scope", "isolated")).strip().lower() == "tun" else "isolated"
+            except Exception:
+                pass
+            if emode == "tor":
+                try:
+                    from tor_manager import ensure_portable_tor_healthy
+                    ensure_portable_tor_healthy()
+                except Exception:
+                    pass
+                _clear_probe_cache()
+                self._refresh_egress_async(force=True)
+                return
+            if emode not in ("warp", "clean"):
+                return
             wb = find_warp_cli()
             if not wb:
                 return
             try:
-                conn, mode, raw = warp_status(wb)
-                raw_lower = raw.lower()
-                # If WARP has handshake block, MITM error, or unstable connection on launch, self-heal automatically
-                if (not conn) or ("unstable" in raw_lower) or ("mitm" in raw_lower) or ("unable" in raw_lower):
-                    self.repair_warp_connection()
+                conn, _warp_mode, raw = warp_status(wb)
+                ready = bool(warp_scope_ready(wb, scope, check_socks=True))
+                raw_lower = (raw or "").lower()
+                if (
+                    (not ready)
+                    or ("unstable" in raw_lower)
+                    or ("mitm" in raw_lower)
+                    or ("unable" in raw_lower)
+                ):
+                    from warp_keeper import ensure_connected
+                    ensure_connected(wb, force=True)
+                    _clear_probe_cache()
+                    self._refresh_egress_async(force=True)
             except Exception:
                 pass
 
@@ -295,50 +424,190 @@ class AvatarControlApi:
 
     def _refresh_pool_async(self) -> None:
         def _run() -> None:
+            try:
+                from proxy_chain import get_egress_config
+                m = str(get_egress_config().get("mode", "warp") or "warp").lower()
+                if m not in ("warp", "clean"):
+                    return
+            except Exception:
+                pass
             pool = fetch_opencode_aaaa_pool()
             if pool:
                 self._edge_pool = pool
 
         threading.Thread(target=_run, daemon=True).start()
 
-    def _refresh_egress_async(self, force: bool = False) -> None:
+    def _clear_tor_exit_cache(self, error: str = "") -> None:
         with self._egress_lock:
-            if self._egress_checking:
-                return
-            if not force and (time.time() - self._last_egress_ts) < 25.0:
-                return
-            self._egress_checking = True
+            self._tor_exit = {"ip": "", "family": "", "target": "", "error": error}
+            self._tor_exit_checking = False
+            self._last_tor_ts = 0.0
+
+    def _refresh_egress_async(self, force: bool = False) -> None:
+        mode = "warp"
+        try:
+            from proxy_chain import get_egress_config
+            mode = str(get_egress_config().get("mode", "warp") or "warp").lower()
+        except Exception:
+            pass
+        with self._egress_lock:
+            if mode == "tor":
+                if self._tor_exit_checking:
+                    return
+                since_tor = time.time() - self._last_tor_ts
+                has_ip = bool(self._tor_exit.get("ip"))
+                if not force and ((has_ip and since_tor < 30.0) or (not has_ip and since_tor < 6.0)):
+                    return
+                self._tor_exit_checking = True
+            else:
+                if self._egress_checking:
+                    return
+                if not force and (time.time() - self._last_egress_ts) < 25.0:
+                    return
+                self._egress_checking = True
 
         def _run() -> None:
             try:
-                v6 = get_egress_v6(timeout=6.0)
-                with self._egress_lock:
-                    self._egress_v6 = v6
-                    self._last_egress_ts = time.time()
+                if mode == "tor":
+                    try:
+                        from tor_manager import get_active_tor_target, get_tor_exit_info
+                        target = get_active_tor_target()
+                        if target:
+                            info = get_tor_exit_info(target, timeout=5.0)
+                        else:
+                            info = {"ip": "", "family": "", "target": "", "error": "Tor is not running"}
+                    except Exception as exc:
+                        info = {"ip": "", "family": "", "target": "", "error": str(exc)}
+                    with self._egress_lock:
+                        self._tor_exit = {
+                            "ip": str(info.get("ip", "") or ""),
+                            "family": str(info.get("family", "") or ""),
+                            "target": str(info.get("target", "") or ""),
+                            "error": str(info.get("error", "") or ""),
+                        }
+                        self._last_tor_ts = time.time()
+                elif mode in ("warp", "clean"):
+                    v6 = get_egress_v6(timeout=6.0)
+                    with self._egress_lock:
+                        self._egress_v6 = v6
+                        self._last_egress_ts = time.time()
+                else:
+                    # Custom proxy mode: never run a direct egress probe; the UI
+                    # shows the active custom proxy node instead.
+                    with self._egress_lock:
+                        self._egress_v6 = ""
+                        self._last_egress_ts = time.time()
             finally:
                 with self._egress_lock:
-                    self._egress_checking = False
+                    if mode == "tor":
+                        self._tor_exit_checking = False
+                    else:
+                        self._egress_checking = False
 
         threading.Thread(target=_run, daemon=True).start()
 
     def get_state(self, force_egress: bool = False) -> dict:
-        warp_bin = find_warp_cli()
-        connected, mode, status_text = warp_status(warp_bin) if warp_bin else (False, "", "Not Installed")
-        local_v6 = get_warp_local_v6() or ""
+        """Return a UI snapshot; overlapping poll calls reuse the last result."""
+        if not self._state_lock.acquire(blocking=False):
+            # Coalesce overlapping background polls, but let explicit refreshes wait.
+            if not force_egress:
+                cached = self._state_cache
+                if cached is not None:
+                    return cached
+            self._state_lock.acquire()
+        try:
+            result = self._collect_state(force_egress)
+            self._state_cache = result
+            return result
+        finally:
+            self._state_lock.release()
 
-        if local_v6 != self._last_local_v6:
-            self._last_local_v6 = local_v6
-            if local_v6:
+    def _collect_state(self, force_egress: bool = False) -> dict:
+        force = bool(force_egress)
+        emode = "warp"
+        scope = "isolated"
+        try:
+            from proxy_chain import get_egress_config
+            cfg = get_egress_config()
+            emode = str(cfg.get("mode", "warp") or "warp").strip().lower()
+            raw_scope = str(cfg.get("warp_scope", "isolated") or "isolated").strip().lower()
+            scope = "tun" if raw_scope == "tun" else "isolated"
+        except Exception:
+            pass
+        warp_mode = emode in ("warp", "clean")
+
+        warp_bin = find_warp_cli()
+        tor_target: tuple[str, int] | tuple = ()
+        tor_running = False
+        if warp_mode:
+            connected, mode, status_text = _cached_probe(
+                "warp_status",
+                4.0,
+                lambda: warp_status(warp_bin) if warp_bin else (False, "", "Not Installed"),
+                force,
+            )
+            local_v6 = _cached_probe("warp_local_v6", 4.0, lambda: get_warp_local_v6() or "", force)
+        else:
+            connected, mode, status_text = False, "off", "Standby (not active)"
+            local_v6 = ""
+
+        if emode == "tor":
+            try:
+                from tor_manager import get_active_tor_target, is_portable_tor_running
+                tor_probe = _cached_probe(
+                    "tor_probe",
+                    4.0,
+                    lambda: {
+                        "target": get_active_tor_target() or (),
+                        "running": bool(is_portable_tor_running()),
+                    },
+                    force,
+                )
+                tor_target = tuple(tor_probe.get("target") or ())
+                tor_running = bool(tor_probe.get("running"))
+            except Exception:
+                tor_target = ()
+                tor_running = False
+            target_key = f"{tor_target[0]}:{tor_target[1]}" if tor_target else ""
+            if target_key != self._last_tor_target:
+                self._last_tor_target = target_key
+                self._clear_tor_exit_cache(error="" if target_key else "Tor is not running")
+                self._refresh_egress_async(force=True)
+            elif force:
                 self._refresh_egress_async(force=True)
             else:
-                with self._egress_lock:
-                    self._egress_v6 = ""
-        elif force_egress:
-            self._refresh_egress_async(force=True)
+                self._refresh_egress_async(force=False)
+        elif warp_mode:
+            if local_v6 != self._last_local_v6:
+                self._last_local_v6 = local_v6
+                if local_v6:
+                    self._refresh_egress_async(force=True)
+                else:
+                    with self._egress_lock:
+                        self._egress_v6 = ""
+                    # In app-only mode there is no TUN adapter IPv6 to trigger a
+                    # refresh, so probe the WARP SOCKS5 egress directly.
+                    if scope == "isolated" and connected:
+                        self._refresh_egress_async(force=True)
+            elif force:
+                self._refresh_egress_async(force=True)
+            elif scope == "isolated" and connected:
+                self._refresh_egress_async(force=False)
+        else:
+            # Custom proxy mode: never run direct/WARP probes.
+            self._last_local_v6 = ""
+            if force:
+                self._refresh_egress_async(force=True)
 
         with self._egress_lock:
-            egress_v6 = self._egress_v6
-            checking_egress = self._egress_checking
+            egress_v6 = self._egress_v6 if warp_mode else ""
+            checking_egress = self._egress_checking if warp_mode else False
+            if emode == "tor":
+                tor_exit = dict(self._tor_exit)
+                checking_tor = self._tor_exit_checking
+            else:
+                tor_exit = {"ip": "", "family": "", "target": "", "error": ""}
+                checking_tor = False
 
         guard_state = {"blacklist": [], "hops": 0, "last_hop": 0, "current": ""}
         if GUARD_STATE_FILE.is_file():
@@ -370,8 +639,14 @@ class AvatarControlApi:
             except Exception:
                 pass
 
-        cli_path = find_opencode_cli() or ""
-        desktop_path = find_opencode_desktop() or ""
+        cli_path = _cached_probe("cli_path", 30.0, lambda: find_opencode_cli() or "", force)
+        desktop_path = _cached_probe("desktop_path", 30.0, lambda: find_opencode_desktop() or "", force)
+        keeper_task = _cached_probe("task_keeper", 12.0, lambda: _task_exists(TASK_KEEPER), force)
+        guard_task = _cached_probe("task_guard", 12.0, lambda: _task_exists(TASK_GUARD), force)
+        proxy_listening = _cached_probe("proxy_listening", 4.0, lambda: _port_open(SERVICE_PROXY_PORT), force)
+        firewall_installed = _cached_probe("firewall_installed", 15.0, is_killswitch_installed, force)
+        db_stats = _cached_probe("db_stats", 20.0, _read_db_stats, force)
+        path_wired = _cached_probe("path_wired", 20.0, _user_path_has_bin, force)
         log_size = OPENCODE_LOG_FILE.stat().st_size if OPENCODE_LOG_FILE.is_file() else 0
 
         return {
@@ -391,11 +666,11 @@ class AvatarControlApi:
             "services": {
                 "keeper_running": _is_mutex_held("OpencodeUnlimitedKeeper"),
                 "guard_running": _is_mutex_held("OpencodeUnlimitedGuard"),
-                "keeper_task": _task_exists(TASK_KEEPER),
-                "guard_task": _task_exists(TASK_GUARD),
-                "proxy_listening": _port_open(SERVICE_PROXY_PORT),
+                "keeper_task": keeper_task,
+                "guard_task": guard_task,
+                "proxy_listening": proxy_listening,
                 "proxy_port": SERVICE_PROXY_PORT,
-                "firewall_installed": is_killswitch_installed(),
+                "firewall_installed": firewall_installed,
                 "is_admin": is_admin(),
                 "auto_resume": self._is_auto_resume_active(),
             },
@@ -406,7 +681,7 @@ class AvatarControlApi:
                 "strict_mode": (LANE_DIR / "strict_proxy.flag").is_file(),
                 "cli_path": cli_path,
                 "desktop_path": desktop_path,
-                "path_wired": _user_path_has_bin(),
+                "path_wired": path_wired,
                 "desktop_service_wired": svc_wired,
                 "scripts_installed": (SCRIPTS_DIR / "warp_keeper.py").is_file(),
             },
@@ -415,7 +690,7 @@ class AvatarControlApi:
                 "blacklist_count": len(blacklist),
                 "blacklist": list(reversed(blacklist)),
                 "last_hop": int(guard_state.get("last_hop", 0) or 0),
-                "db": _read_db_stats(),
+                "db": db_stats,
                 "log_size_bytes": log_size,
             },
             "logs": {
@@ -423,77 +698,201 @@ class AvatarControlApi:
                 "keeper": _tail_lines(KEEPER_LOG_FILE, 75),
                 "opencode": _tail_lines(OPENCODE_LOG_FILE, 55),
             },
-            "egress": self._get_egress_state(),
+            "egress": self._get_egress_state(emode, scope, tor_target, tor_running),
         }
 
-    def _get_egress_state(self) -> dict:
+    def _get_egress_state(
+        self,
+        emode: str | None = None,
+        scope: str | None = None,
+        tor_target: tuple[str, int] | None = None,
+        tor_running: bool | None = None,
+    ) -> dict:
         try:
-            from proxy_chain import get_egress_config
-            from tor_manager import get_active_tor_target, is_portable_tor_running
+            from proxy_chain import get_egress_config, get_current_custom_proxy
             from clean_endpoint import KNOWN_CLEAN_ENDPOINTS
             cfg = get_egress_config()
-            target = get_active_tor_target()
-            from proxy_chain import get_current_custom_proxy
+            if emode is None:
+                emode = str(cfg.get("mode", "warp") or "warp").lower()
+            if scope is None:
+                raw_scope = str(cfg.get("warp_scope", "isolated") or "isolated").strip().lower()
+                scope = "tun" if raw_scope == "tun" else "isolated"
+            if tor_target is None and tor_running is None and emode == "tor":
+                from tor_manager import get_active_tor_target, is_portable_tor_running
+                tor_target = get_active_tor_target()
+                tor_running = is_portable_tor_running()
+            if tor_running is None:
+                tor_running = False
             cur_h, cur_p, cur_i, cur_total = get_current_custom_proxy()
+            if emode == "tor":
+                with self._egress_lock:
+                    tor_exit = dict(self._tor_exit)
+                    tor_checking = self._tor_exit_checking
+            else:
+                tor_exit = {"ip": "", "family": "", "target": "", "error": ""}
+                tor_checking = False
             return {
-                "mode": cfg.get("mode", "warp"),
-                "warp_scope": cfg.get("warp_scope", "isolated"),
+                "mode": emode,
+                "warp_scope": scope,
                 "custom_proxy": cfg.get("custom_proxy", "127.0.0.1:10808"),
                 "custom_type": cfg.get("custom_type", "socks5"),
                 "custom_pool_count": cur_total,
                 "custom_current_node": f"{cur_h}:{cur_p} (#{cur_i + 1}/{cur_total})",
-                "tor_active": bool(target),
-                "tor_target": f"{target[0]}:{target[1]}" if target else "Not running",
-                "tor_running": is_portable_tor_running(),
+                "tor_active": bool(tor_target),
+                "tor_target": f"{tor_target[0]}:{tor_target[1]}" if tor_target else "Not running",
+                "tor_running": bool(tor_running),
+                "tor_managed": bool(tor_running),
+                "tor_exit_ip": tor_exit.get("ip", ""),
+                "tor_exit_family": tor_exit.get("family", ""),
+                "tor_exit_target": tor_exit.get("target", ""),
+                "tor_exit_error": tor_exit.get("error", ""),
+                "tor_checking": bool(tor_checking),
                 "clean_endpoints": list(KNOWN_CLEAN_ENDPOINTS),
             }
         except Exception as exc:
-            return {"mode": "warp", "warp_scope": "isolated", "error": str(exc), "clean_endpoints": []}
+            return {
+                "mode": "warp",
+                "warp_scope": "isolated",
+                "error": str(exc),
+                "clean_endpoints": [],
+                "tor_active": False,
+                "tor_target": "Not running",
+                "tor_running": False,
+                "tor_managed": False,
+                "tor_exit_ip": "",
+                "tor_exit_family": "",
+                "tor_exit_target": "",
+                "tor_exit_error": "",
+                "tor_checking": False,
+                "custom_pool_count": 0,
+                "custom_current_node": "",
+                "custom_proxy": "",
+                "custom_type": "socks5",
+            }
 
     def set_warp_scope(self, scope: str) -> dict:
         from proxy_chain import get_egress_config, set_egress_config
         cfg = get_egress_config()
+        mode = str(cfg.get("mode", "warp") or "warp").strip().lower()
         clean_scope = "tun" if scope.lower().strip() == "tun" else "isolated"
-        new_cfg = set_egress_config(
-            mode=cfg.get("mode", "warp"),
+        set_egress_config(
+            mode=mode,
             custom_proxy=cfg.get("custom_proxy", "127.0.0.1:10808"),
             custom_type=cfg.get("custom_type", "socks5"),
             warp_scope=clean_scope,
         )
-        warp = find_warp_cli()
-        if warp:
-            if clean_scope == "isolated":
-                run_warp(["proxy", "port", "40000"], warp_bin=warp)
-                run_warp(["mode", "proxy"], warp_bin=warp)
-            else:
-                run_warp(["mode", "warp"], warp_bin=warp)
-            run_warp(["connect"], warp_bin=warp)
-        self._refresh_egress_async(force=True)
         label = "App-Only (Isolated Proxy)" if clean_scope == "isolated" else "Full System TUN"
-        return {"ok": True, "scope": clean_scope, "message": f"WARP scope set to: {label}"}
+        if mode not in ("warp", "clean"):
+            _clear_probe_cache()
+            self._refresh_egress_async(force=True)
+            return {
+                "ok": True,
+                "scope": clean_scope,
+                "ready": True,
+                "message": f"WARP scope saved as: {label} (applies whenever WARP mode is active).",
+            }
+        warp = find_warp_cli()
+        if not warp:
+            return {
+                "ok": False,
+                "scope": clean_scope,
+                "message": f"WARP scope saved as {label}, but warp-cli.exe was not found.",
+            }
+        ready = False
+        try:
+            from warp_keeper import ensure_connected
+            ready = bool(ensure_connected(warp, force=True))
+        except Exception as exc:
+            _clear_probe_cache()
+            self._refresh_egress_async(force=True)
+            return {"ok": False, "scope": clean_scope, "message": f"WARP scope saved, but switch failed: {exc}"}
+        _clear_probe_cache()
+        self._refresh_egress_async(force=True)
+        if ready:
+            msg = f"WARP scope set to: {label} and connected."
+        else:
+            msg = f"WARP scope set to: {label}; WARP is still reconnecting in background."
+        return {"ok": True, "scope": clean_scope, "ready": ready, "message": msg}
 
     def set_egress_mode(self, mode: str, custom_proxy: str = "127.0.0.1:10808", custom_type: str = "socks5") -> dict:
-        from proxy_chain import set_egress_config
-        cfg = set_egress_config(mode, custom_proxy, custom_type)
-        if mode == "tor":
-            from tor_manager import get_active_tor_target, start_portable_tor
+        from proxy_chain import get_egress_config, set_egress_config
+        prev = get_egress_config()
+        clean_mode = str(mode or "").strip().lower()
+        if clean_mode != "custom":
+            # Switching between WARP / Tor / Clean lanes must not overwrite
+            # the user's saved custom proxy pool with default arguments.
+            custom_proxy = str(prev.get("custom_proxy") or custom_proxy or "127.0.0.1:10808")
+            custom_type = str(prev.get("custom_type") or custom_type or "socks5")
+        cfg = set_egress_config(
+            mode,
+            custom_proxy,
+            custom_type,
+            warp_scope=prev.get("warp_scope", "isolated"),
+        )
+        clean_mode = str(cfg.get("mode", "warp") or "warp").strip().lower()
+        _clear_probe_cache()
+        self._last_local_v6 = ""
+        self._last_tor_target = ""
+        with self._egress_lock:
+            self._egress_v6 = ""
+            self._last_egress_ts = 0.0
+            self._tor_exit = {"ip": "", "family": "", "target": "", "error": ""}
+            self._tor_exit_checking = False
+            self._last_tor_ts = 0.0
+        if clean_mode == "tor":
+            from tor_manager import get_active_tor_target, ensure_portable_tor_healthy
             if not get_active_tor_target():
-                threading.Thread(target=start_portable_tor, daemon=True).start()
-        return {"ok": True, "config": cfg, "message": f"Active egress switched to: {mode.upper()}"}
+                def _ensure_tor_then_refresh() -> None:
+                    try:
+                        ensure_portable_tor_healthy()
+                    except Exception:
+                        pass
+                    _clear_probe_cache()
+                    self._refresh_egress_async(force=True)
+                threading.Thread(target=_ensure_tor_then_refresh, daemon=True).start()
+            else:
+                self._refresh_egress_async(force=True)
+        elif clean_mode in ("warp", "clean"):
+            wb = find_warp_cli()
+            if wb:
+                def _heal_warp() -> None:
+                    try:
+                        from warp_keeper import ensure_connected
+                        ensure_connected(wb, force=True)
+                        _clear_probe_cache()
+                        self._refresh_egress_async(force=True)
+                    except Exception:
+                        pass
+                threading.Thread(target=_heal_warp, daemon=True).start()
+            self._refresh_egress_async(force=True)
+        else:
+            self._refresh_egress_async(force=True)
+        return {"ok": True, "config": cfg, "message": f"Active egress switched to: {clean_mode.upper()}"}
 
     def rotate_tor_circuit(self) -> dict:
         from tor_manager import rotate_tor_circuit
+        self._clear_tor_exit_cache()
+        _clear_probe_cache()
         ok, msg = rotate_tor_circuit()
+        self._last_tor_target = ""
+        self._refresh_egress_async(force=True)
         return {"ok": ok, "message": msg}
 
     def toggle_tor_service(self, enable: bool) -> dict:
         from tor_manager import start_portable_tor, stop_portable_tor
         ok, msg = start_portable_tor() if enable else stop_portable_tor()
+        _clear_probe_cache()
+        self._last_tor_target = ""
+        self._clear_tor_exit_cache(error="" if enable else "Tor is not running")
+        if enable and not ok:
+            self._clear_tor_exit_cache(msg or "Tor start failed")
+        self._refresh_egress_async(force=True)
         return {"ok": ok, "message": msg}
 
     def rotate_custom_proxy(self) -> dict:
         from proxy_chain import rotate_custom_proxy
         ok, msg = rotate_custom_proxy()
+        _clear_probe_cache()
         return {"ok": ok, "message": msg}
 
     def set_clean_endpoint(self, endpoint: str) -> dict:
@@ -528,62 +927,49 @@ class AvatarControlApi:
             scope = get_egress_config().get("warp_scope", "isolated")
         except Exception:
             pass
-
-        run_warp(["registration", "new"], warp_bin=warp)
-        if scope == "isolated":
-            run_warp(["mode", "proxy"], warp_bin=warp)
-            run_warp(["proxy", "port", "40000"], warp_bin=warp)
-        else:
-            run_warp(["mode", "warp"], warp_bin=warp)
-
-        rc, msg = run_warp(["connect"], warp_bin=warp)
-        for _ in range(8):
-            time.sleep(1.0)
-            conn, _, raw = warp_status(warp)
-            if conn:
-                self._refresh_egress_async(force=True)
-                return {"ok": True, "message": f"WARP connected ({'App-Only proxy' if scope == 'isolated' else 'Full TUN'})."}
-            if "unable" in raw.lower() or "mitm" in raw.lower():
-                break
-
-        # Auto-repair CF_HAPPY_EYEBALLS_MITM_FAILURE or broken endpoint
-        run_warp(["disconnect"], warp_bin=warp)
-        run_warp(["tunnel", "endpoint", "reset"], warp_bin=warp)
-        run_warp(["registration", "delete"], warp_bin=warp)
-        run_warp(["registration", "new"], warp_bin=warp)
-        if scope == "isolated":
-            run_warp(["mode", "proxy"], warp_bin=warp)
-            run_warp(["proxy", "port", "40000"], warp_bin=warp)
-        else:
-            run_warp(["mode", "warp"], warp_bin=warp)
-        run_warp(["connect"], warp_bin=warp)
-
-        for _ in range(6):
-            time.sleep(1.0)
-            conn, _, _ = warp_status(warp)
-            if conn:
-                self._refresh_egress_async(force=True)
-                return {"ok": True, "message": f"WARP auto-repaired and connected ({'App-Only proxy' if scope == 'isolated' else 'Full TUN'})."}
-
-        return {"ok": False, "message": "WARP connect in progress; please refresh in a moment."}
+        try:
+            from warp_keeper import ensure_connected
+            ok = bool(ensure_connected(warp, force=True))
+        except Exception as exc:
+            return {"ok": False, "message": f"WARP connect failed: {exc}"}
+        _clear_probe_cache()
+        self._refresh_egress_async(force=True)
+        label = "App-Only proxy" if scope == "isolated" else "Full TUN"
+        if ok:
+            return {"ok": True, "message": f"WARP connected ({label})."}
+        return {"ok": False, "message": "WARP connect/repair is still in progress; try again in a moment."}
 
     def warp_disconnect(self) -> dict:
         warp = find_warp_cli()
         if not warp:
             return {"ok": False, "message": "warp-cli.exe not found."}
         rc, msg = run_warp(["disconnect"], warp_bin=warp)
+        _clear_probe_cache()
         with self._egress_lock:
             self._egress_v6 = ""
+            self._last_egress_ts = 0.0
         return {"ok": rc == 0, "message": "WARP disconnected." if rc == 0 else msg}
 
     def hop_now(self) -> dict:
         if not self._action_lock.acquire(blocking=False):
             return {"ok": False, "message": "Another rotation or setup action is already running."}
         try:
+            emode = "warp"
+            try:
+                from proxy_chain import get_egress_config
+                emode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
+            except Exception:
+                pass
+            if emode == "tor":
+                return {"ok": False, "message": "WARP is not the active egress (Tor mode). Use Rotate Tor Circuit instead."}
+            if emode == "custom":
+                return {"ok": False, "message": "WARP is not the active egress (Custom Proxy mode). Use Rotate Proxy Node instead."}
             warp = find_warp_cli()
             if not warp:
                 return {"ok": False, "message": "warp-cli.exe not found."}
-            old_v6 = self._egress_v6 or (get_warp_local_v6() or "")
+            with self._egress_lock:
+                cached_egress = self._egress_v6
+            old_v6 = cached_egress or get_egress_v6(timeout=5.0) or (get_warp_local_v6() or "")
             with keeper_pause_ctx("avatar-ui-hop", seconds=180):
                 new_v6 = hop_once(warp, max_reg_tries=5)
             if not new_v6:
@@ -598,18 +984,24 @@ class AvatarControlApi:
                 ov = "auto"
             if ov == "auto":
                 (LANE_DIR / "edge_reroll").write_text(str(time.time()), encoding="utf-8")
-            # Record hop in state.json
-            if GUARD_STATE_FILE.is_file():
+            # Record hop in state.json (guarded against concurrent guard writes)
+            with state_file_lock():
+                st: dict = {}
+                if GUARD_STATE_FILE.is_file():
+                    try:
+                        loaded = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            st = loaded
+                    except Exception:
+                        st = {}
+                st["hops"] = int(st.get("hops", 0) or 0) + 1
+                st["last_hop"] = int(time.time())
+                st["current"] = new_v6
+                st["pending_wall"] = False
                 try:
-                    st = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
+                    write_json_atomic(GUARD_STATE_FILE, st)
                 except Exception:
-                    st = {}
-            else:
-                st = {}
-            st["hops"] = int(st.get("hops", 0) or 0) + 1
-            st["last_hop"] = int(time.time())
-            st["current"] = new_v6
-            GUARD_STATE_FILE.write_text(json.dumps(st), encoding="utf-8")
+                    pass
             old_p = normalize_v6_64(old_v6) or "?"
             new_p = normalize_v6_64(new_v6) or new_v6
             return {"ok": True, "message": f"Rotated /64: {old_p} -> {new_p}"}
@@ -640,6 +1032,24 @@ class AvatarControlApi:
             return {"ok": True, "message": f"Stopped {name} ({killed} process{'es' if killed != 1 else ''})."}
 
         _deploy_scripts_and_shims()
+        # Stop any running instance of this worker so the freshly deployed
+        # script is loaded instead of keeping stale code alive in memory.
+        stopped = 0
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                if proc.info["pid"] == os.getpid():
+                    continue
+                pname = (proc.info.get("name") or "").lower()
+                cmd = " ".join(proc.info.get("cmdline") or []).lower()
+                if (pname in ("python.exe", "pythonw.exe") and script_name in cmd) or (
+                    f"--worker {worker_flag}" in cmd
+                ):
+                    proc.kill()
+                    stopped += 1
+            except Exception:
+                pass
+        if stopped:
+            time.sleep(0.5)
         if _task_exists(task_name):
             res = run_hidden(["schtasks", "/Run", "/TN", task_name], timeout=8.0)
             if res.returncode == 0:
@@ -671,14 +1081,12 @@ class AvatarControlApi:
         proxy_url = f"http://127.0.0.1:{SERVICE_PROXY_PORT}"
         cfg_file = Path.home() / ".config" / "opencode" / "service.json"
 
-        # 1. If enabling, ensure keeper is running to host port 41987
-        if enable:
-            if not _port_open(SERVICE_PROXY_PORT):
-                self.toggle_worker("keeper", True)
-                for _ in range(12):
-                    if _port_open(SERVICE_PROXY_PORT):
-                        break
-                    time.sleep(0.3)
+        # 1. If enabling, ensure the keeper/service proxy is live on port 41987.
+        if enable and not self._ensure_service_proxy():
+            return {
+                "ok": False,
+                "message": f"Service proxy is not listening on 127.0.0.1:{SERVICE_PROXY_PORT}; cannot wire Desktop safely.",
+            }
 
         # 2. Update service.json directly in Python (100% reliable, zero CLI dependencies)
         try:
@@ -707,34 +1115,53 @@ class AvatarControlApi:
         except Exception as exc:
             return {"ok": False, "message": f"Failed updating service.json: {exc}"}
 
-        # 3. If opencode CLI is present, run official commands as well
+        # 3. If opencode CLI is present, mirror env in the official config
         oc = find_opencode_cli()
         if oc:
             try:
                 if enable:
-                    run_hidden([oc, "service", "set", "env", "HTTPS_PROXY", proxy_url], timeout=4.0)
-                    run_hidden([oc, "service", "set", "env", "HTTP_PROXY", proxy_url], timeout=4.0)
-                    run_hidden([oc, "service", "set", "env", "NO_PROXY", "127.0.0.1,localhost,::1"], timeout=4.0)
+                    for key, val in (
+                        ("HTTPS_PROXY", proxy_url),
+                        ("HTTP_PROXY", proxy_url),
+                        ("https_proxy", proxy_url),
+                        ("http_proxy", proxy_url),
+                        ("NO_PROXY", "127.0.0.1,localhost,::1"),
+                        ("no_proxy", "127.0.0.1,localhost,::1"),
+                    ):
+                        run_hidden([oc, "service", "set", "env", key, val], timeout=4.0)
                 else:
                     for k in _SERVICE_ENV_KEYS:
                         run_hidden([oc, "service", "unset", "env", k], timeout=4.0)
-                run_hidden([oc, "service", "restart"], timeout=5.0)
             except Exception:
                 pass
 
-        # 4. Kill active opencode-cli background daemons so OpenCode restarts them with fresh settings
+        # 4. Kill stale opencode-cli daemons before restarting, so the
+        #    restarted service is not immediately killed afterwards.
         try:
             import psutil
-            for p in psutil.process_iter(["name", "exe"]):
-                try:
-                    pname = (p.info["name"] or "").lower()
-                    pexe = p.info["exe"] or ""
-                    if "opencode-cli" in pname and BRAND not in pexe.lower():
-                        p.kill()
-                except Exception:
-                    pass
+            if not _opencode_desktop_running():
+                stale = []
+                for p in psutil.process_iter(["name", "exe"]):
+                    try:
+                        pname = (p.info["name"] or "").lower()
+                        pexe = (p.info["exe"] or "").lower()
+                        if "opencode-cli" in pname and BRAND not in pexe:
+                            p.kill()
+                            stale.append(p)
+                    except Exception:
+                        pass
+                if stale:
+                    psutil.wait_procs(stale, timeout=2)
+                time.sleep(0.3)
         except Exception:
             pass
+
+        # 5. Restart the background service so it picks up the new env
+        if oc:
+            try:
+                run_hidden([oc, "service", "restart"], timeout=6.0)
+            except Exception:
+                pass
 
         return {
             "ok": True,
@@ -782,7 +1209,7 @@ class AvatarControlApi:
             return {"ok": ok, "message": msg}
 
         py = shutil.which("python.exe")
-        if py and "WindowsApps" not in py and (SCRIPTS_DIR / "ouc_firewall.py").is_file():
+        if not getattr(sys, "frozen", False) and py and "WindowsApps" not in py and (SCRIPTS_DIR / "ouc_firewall.py").is_file():
             exe, params = py, f'"{SCRIPTS_DIR / "ouc_firewall.py"}" {action}'
         else:
             exe, params = sys.executable, f"--firewall {action}"
@@ -831,11 +1258,25 @@ class AvatarControlApi:
     def toggle_strict_mode(self, enable: bool) -> dict:
         ensure_dirs()
         flag = LANE_DIR / "strict_proxy.flag"
+        emode = "warp"
+        try:
+            from proxy_chain import get_egress_config
+            emode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
+        except Exception:
+            pass
+        lane = "Tor circuit" if emode == "tor" else ("custom proxy node" if emode == "custom" else "active WARP tunnel")
+        fallback = "WARP fallback" if emode in ("tor", "custom") else "automatic fallback"
         if enable:
             flag.write_text("1\n", encoding="utf-8")
-            return {"ok": True, "message": "Strict fail-closed mode enabled (all requests require active WARP tunnel)."}
+            return {
+                "ok": True,
+                "message": f"Strict fail-closed mode enabled (every request requires the {lane}; no cross-egress fallback).",
+            }
         flag.unlink(missing_ok=True)
-        return {"ok": True, "message": "Resilient fallback mode enabled (automatic bypass prevents 503 errors if WARP drops)."}
+        return {
+            "ok": True,
+            "message": f"Resilient fallback mode enabled ({fallback} prevents 503 errors if the {lane} drops).",
+        }
 
     def auto_heal_endpoint(self) -> dict:
         try:
@@ -850,6 +1291,8 @@ class AvatarControlApi:
         wb = find_warp_cli()
         if not wb:
             return {"ok": False, "message": "warp-cli.exe not found."}
+        if not self._action_lock.acquire(blocking=False):
+            return {"ok": False, "message": "Another rotation or setup action is already running."}
         try:
             scope = "isolated"
             try:
@@ -857,48 +1300,55 @@ class AvatarControlApi:
                 scope = get_egress_config().get("warp_scope", "isolated")
             except Exception:
                 pass
+            label = "App-Only proxy" if scope == "isolated" else "TUN"
 
-            # Phase 1: Rapid key rotation and endpoint reset (preserves active client registration)
-            run_warp(["tunnel", "endpoint", "reset"], warp_bin=wb)
-            run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=wb)
-            run_warp(["tunnel", "rotate-keys"], warp_bin=wb)
-            if scope == "isolated":
-                run_warp(["mode", "proxy"], warp_bin=wb)
-                run_warp(["proxy", "port", "40000"], warp_bin=wb)
-            else:
-                run_warp(["mode", "warp"], warp_bin=wb)
-            run_warp(["connect"], warp_bin=wb)
+            with keeper_pause_ctx("avatar-ui-repair", seconds=240):
+                with named_mutex_lock("OpencodeUnlimitedWarpOp", timeout=35.0) as acquired:
+                    if not acquired:
+                        return {"ok": False, "message": "WARP repair is already in progress in another worker."}
 
-            for _ in range(3):
-                time.sleep(1.0)
-                conn, _, raw = warp_status(wb)
-                raw_low = raw.lower()
-                if conn and "unstable" not in raw_low and "mitm" not in raw_low and "unable" not in raw_low:
+                    # Phase 1: key rotation & endpoint reset (preserves active registration)
+                    try:
+                        run_warp(["disconnect"], warp_bin=wb, timeout=10.0)
+                    except Exception:
+                        pass
+                    run_warp(["tunnel", "endpoint", "reset"], warp_bin=wb)
+                    run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=wb)
+                    run_warp(["tunnel", "rotate-keys"], warp_bin=wb)
+                    warp_apply_scope(wb, scope, force_mode=True, set_protocol=False)
+                    run_warp(["connect"], warp_bin=wb)
+
+                    for _ in range(6):
+                        time.sleep(1.0)
+                        if warp_scope_ready(wb, scope, check_socks=True):
+                            self._refresh_egress_async(force=True)
+                            return {"ok": True, "message": f"WARP encryption keys rotated successfully. Connected ({label})!"}
+
+                    # Phase 2: full re-registration with retry/backoff handling
+                    ok_reg, reg_msg = warp_reregister(wb, max_attempts=3)
+                    if ok_reg:
+                        warp_apply_scope(wb, scope, force_mode=True, set_protocol=False)
+                        run_warp(["connect"], warp_bin=wb)
+
+                    for _ in range(8):
+                        time.sleep(1.0)
+                        if warp_scope_ready(wb, scope, check_socks=True):
+                            self._refresh_egress_async(force=True)
+                            return {"ok": True, "message": f"WARP keys & endpoints reset successfully. Connected ({label})!"}
+
                     self._refresh_egress_async(force=True)
-                    return {"ok": True, "message": f"WARP encryption keys rotated successfully. Connected ({'App-Only proxy' if scope == 'isolated' else 'TUN'})!"}
-
-            # Phase 2: Full re-registration if key rotation alone did not resolve the handshake block
-            run_warp(["disconnect"], warp_bin=wb)
-            run_warp(["registration", "delete"], warp_bin=wb)
-            run_warp(["registration", "new"], warp_bin=wb)
-            run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=wb)
-            if scope == "isolated":
-                run_warp(["mode", "proxy"], warp_bin=wb)
-                run_warp(["proxy", "port", "40000"], warp_bin=wb)
-            else:
-                run_warp(["mode", "warp"], warp_bin=wb)
-            run_warp(["connect"], warp_bin=wb)
-
-            for _ in range(6):
-                time.sleep(1.0)
-                conn, _, _ = warp_status(wb)
-                if conn:
-                    self._refresh_egress_async(force=True)
-                    return {"ok": True, "message": f"WARP keys & endpoints reset successfully. Connected ({'App-Only proxy' if scope == 'isolated' else 'TUN'})!"}
-
-            return {"ok": True, "message": "WARP reset executed. Reconnecting in background..."}
+                    return {
+                        "ok": False,
+                        "message": (
+                            "WARP reset executed but tunnel is not ready yet "
+                            f"({'registration failed: ' + reg_msg if not ok_reg else 'still connecting'}); "
+                            "keeper will keep retrying automatically."
+                        ),
+                    }
         except Exception as exc:
             return {"ok": False, "message": f"Repair failed: {exc}"}
+        finally:
+            self._action_lock.release()
 
     def reroll_edge(self) -> dict:
         ensure_dirs()
@@ -962,26 +1412,43 @@ class AvatarControlApi:
         # Clear guard blacklist and reset edge override
         self.clear_blacklist()
         self.set_edge_override("auto")
-        self.repair_warp_connection()
 
-        rot_msg = ""
+        mode = "warp"
         try:
             from proxy_chain import get_egress_config
-            mode = get_egress_config().get("mode", "warp")
-            if mode == "tor":
-                from tor_manager import rotate_tor_circuit
-                _, rot_msg = rotate_tor_circuit()
-            elif mode == "custom":
-                from proxy_chain import rotate_custom_proxy
-                _, rot_msg = rotate_custom_proxy()
-            else:
+            mode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
+        except Exception:
+            pass
+
+        rot_msg = ""
+        if mode in ("warp", "clean"):
+            self.repair_warp_connection()
+            try:
                 from ouc_common import find_warp_cli, hop_once
                 wbin = find_warp_cli()
                 if wbin:
                     new_ip = hop_once(wbin)
                     rot_msg = f"Rotated WARP IP: {new_ip}" if new_ip else "WARP reconnected"
-        except Exception as exc:
-            rot_msg = f"Rotation note: {exc}"
+            except Exception as exc:
+                rot_msg = f"Rotation note: {exc}"
+        elif mode == "tor":
+            try:
+                self._clear_tor_exit_cache()
+                from tor_manager import rotate_tor_circuit
+                _, rot_msg = rotate_tor_circuit()
+            except Exception as exc:
+                rot_msg = f"Tor rotation note: {exc}"
+        elif mode == "custom":
+            try:
+                from proxy_chain import rotate_custom_proxy
+                _, rot_msg = rotate_custom_proxy()
+            except Exception as exc:
+                rot_msg = f"Custom proxy rotation note: {exc}"
+
+        _clear_probe_cache()
+        self._last_tor_target = ""
+        self._clear_tor_exit_cache()
+        self._refresh_egress_async(force=True)
 
         return {
             "ok": True,
@@ -992,74 +1459,120 @@ class AvatarControlApi:
         if not GUARD_STATE_FILE.is_file():
             return {"ok": True, "message": "Blacklist already empty."}
         try:
-            st = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            st = {}
-        st["blacklist"] = []
-        GUARD_STATE_FILE.write_text(json.dumps(st), encoding="utf-8")
+            with state_file_lock():
+                try:
+                    st = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
+                    if not isinstance(st, dict):
+                        st = {}
+                except Exception:
+                    st = {}
+                st["blacklist"] = []
+                write_json_atomic(GUARD_STATE_FILE, st)
+        except Exception as exc:
+            return {"ok": False, "message": f"Could not clear blacklist: {exc}"}
         return {"ok": True, "message": "Cleared /64 blacklist."}
 
     def launch_desktop(self) -> dict:
         desktop = find_opencode_desktop()
         if not desktop:
-            return {"ok": False, "message": "OpenCode.exe Desktop app not found."}
+            return {"ok": False, "message": "OpenCode Desktop app not found."}
 
-        # Clean up any orphaned/zombie opencode-cli.exe daemon processes that hold stale ports (e.g. 42914)
+        # Clean up any orphaned/zombie opencode-cli.exe sidecar daemons that hold
+        # stale ports, but never kill a live Desktop's sidecar or the npm CLI.
         try:
             import psutil
-            desktop_running = any("opencode.exe" in p.name().lower() for p in psutil.process_iter(["name"]))
-            if not desktop_running:
-                for p in psutil.process_iter(["name"]):
-                    if "opencode-cli" in p.name().lower():
-                        try:
+            if not _opencode_desktop_running():
+                stale = []
+                for p in psutil.process_iter(["name", "exe"]):
+                    try:
+                        pname = (p.name() or "").lower()
+                        pexe = (p.exe() or "").lower()
+                        if "opencode-cli" in pname and BRAND not in pexe and p.pid != os.getpid():
                             p.terminate()
+                            stale.append(p)
+                    except Exception:
+                        pass
+                if stale:
+                    _, alive = psutil.wait_procs(stale, timeout=2)
+                    for p in alive:
+                        try:
+                            p.kill()
                         except Exception:
                             pass
         except Exception:
             pass
 
-        if not _port_open(SERVICE_PROXY_PORT):
-            self.toggle_worker("keeper", True)
+        if not self._ensure_service_proxy():
+            return {
+                "ok": False,
+                "message": f"Service proxy failed to start on 127.0.0.1:{SERVICE_PROXY_PORT}. Close and reopen Opencode Unlimited.",
+            }
+
         svc_cfg = Path.home() / ".config" / "opencode" / "service.json"
         already_wired = False
         if svc_cfg.is_file():
             try:
                 cfg = json.loads(svc_cfg.read_text(encoding="utf-8"))
                 env_map = cfg.get("env", {}) if isinstance(cfg.get("env"), dict) else {}
-                already_wired = f"127.0.0.1:{SERVICE_PROXY_PORT}" in str(env_map.get("HTTPS_PROXY", ""))
+                proxy_url = f"http://127.0.0.1:{SERVICE_PROXY_PORT}"
+                already_wired = all(
+                    proxy_url in str(env_map.get(k, ""))
+                    for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
+                )
             except Exception:
                 pass
         if not already_wired:
-            self.toggle_desktop_service_proxy(True)
+            wired = self.toggle_desktop_service_proxy(True)
+            if not wired.get("ok"):
+                # Desktop UI itself will still be launched with proxy switches,
+                # but report the service wiring failure in logs.
+                pass
         env = os.environ.copy()
         proxy_url = f"http://127.0.0.1:{SERVICE_PROXY_PORT}"
-        env["HTTPS_PROXY"] = proxy_url
-        env["HTTP_PROXY"] = proxy_url
-        env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+        for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+            env[key] = proxy_url
+        for key in ("NO_PROXY", "no_proxy"):
+            env[key] = "127.0.0.1,localhost,::1"
+        for key in ("ALL_PROXY", "all_proxy"):
+            env.pop(key, None)
         subprocess.Popen(
             [
                 desktop,
                 f"--proxy-server={proxy_url}",
-                "--proxy-bypass-list=<-loopback>;127.0.0.1;localhost;::1;*.local",
+                "--proxy-bypass-list=127.0.0.1;localhost;[::1];*.local",
             ],
             env=env,
             close_fds=True,
         )
-        return {"ok": True, "message": "Launched OpenCode Desktop through WARP IPv6 lane."}
+        emode = "warp"
+        try:
+            from proxy_chain import get_egress_config
+            emode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
+        except Exception:
+            pass
+        lane = "Tor lane" if emode == "tor" else ("custom proxy lane" if emode == "custom" else "WARP lane")
+        return {"ok": True, "message": f"Launched OpenCode Desktop through the {lane}."}
 
     def fix_opencode_service(self) -> dict:
-        """Terminate orphaned daemons, unblock busy service ports, and restart clean."""
+        """Terminate stuck opencode-cli sidecar daemons and restart the service cleanly."""
         killed = 0
+        stopped: list = []
         try:
             import psutil
-            for p in psutil.process_iter(["name"]):
-                name = p.name().lower()
-                if "opencode-cli" in name or "opencode.exe" in name:
-                    try:
+            for p in psutil.process_iter(["name", "exe"]):
+                try:
+                    name = (p.name() or "").lower()
+                    exe = (p.exe() or "").lower()
+                    # Only the Desktop/CLI sidecar (opencode-cli.exe), never the
+                    # user's npm `opencode.exe` CLI sessions.
+                    if "opencode-cli" in name and BRAND not in exe:
                         p.kill()
+                        stopped.append(p)
                         killed += 1
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
+            if stopped:
+                psutil.wait_procs(stopped, timeout=2)
         except Exception:
             pass
 
@@ -1067,12 +1580,22 @@ class AvatarControlApi:
         cli = find_opencode_cli()
         if cli:
             try:
-                subprocess.run([cli, "service", "stop"], capture_output=True, timeout=5.0)
+                subprocess.run(
+                    [cli, "service", "stop"],
+                    capture_output=True,
+                    timeout=5.0,
+                    creationflags=CREATE_NO_WINDOW,
+                )
             except Exception:
                 pass
 
-        # Reset service.json proxy env to ensure clean state
-        self.toggle_desktop_service_proxy(True)
+        # Re-wire proxy env cleanly and restart the service.
+        res = self.toggle_desktop_service_proxy(True)
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "message": f"Service ports cleared (terminated {killed} stale processes), but service restart failed: {res.get('message')}",
+            }
         return {"ok": True, "message": f"Service ports unblocked (terminated {killed} stale processes). Ready to launch!"}
 
     def launch_cli(self) -> dict:
@@ -1095,8 +1618,14 @@ class AvatarControlApi:
         if not self._action_lock.acquire(blocking=False):
             return {"ok": False, "message": "Another setup action is in progress."}
         try:
-            if not find_warp_cli():
-                return {"ok": False, "message": "Cloudflare WARP (warp-cli.exe) not found. Install WARP from https://1.1.1.1/ or run install.bat first."}
+            emode = "warp"
+            try:
+                from proxy_chain import get_egress_config
+                emode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
+            except Exception:
+                pass
+            if emode in ("warp", "clean") and not find_warp_cli():
+                return {"ok": False, "message": "Cloudflare WARP (warp-cli.exe) not found. Install WARP from https://1.1.1.1/ or switch to Tor / Custom Proxy mode."}
             if not find_opencode_cli():
                 return {"ok": False, "message": "OpenCode CLI not found. Install OpenCode from https://opencode.ai or run install.bat first."}
             _deploy_scripts_and_shims()
@@ -1104,10 +1633,28 @@ class AvatarControlApi:
             self.toggle_autostart(True)
             self.toggle_worker("keeper", True)
             self.toggle_worker("guard", True)
-            self.warp_connect()
+            if emode in ("warp", "clean"):
+                self.warp_connect()
+            elif emode == "tor":
+                def _ensure_tor_install() -> None:
+                    try:
+                        from tor_manager import ensure_portable_tor_healthy
+                        ensure_portable_tor_healthy()
+                    except Exception:
+                        pass
+                    _clear_probe_cache()
+                    if self._background:
+                        self._refresh_egress_async(force=True)
+                if self._background:
+                    threading.Thread(target=_ensure_tor_install, daemon=True).start()
+                else:
+                    # CLI install must finish Tor setup before the process exits.
+                    _ensure_tor_install()
             self.toggle_desktop_service_proxy(True)
+            _clear_probe_cache()
             self._refresh_egress_async(force=True)
-            return {"ok": True, "message": "Installed/repaired shims, PATH, tasks, WARP TUN, and Desktop service."}
+            lane = "Tor lane" if emode == "tor" else ("custom proxy lane" if emode == "custom" else "WARP lane")
+            return {"ok": True, "message": f"Installed/repaired shims, PATH, tasks, {lane}, and Desktop service."}
         finally:
             self._action_lock.release()
 
@@ -1163,7 +1710,40 @@ def _attach_parent_console() -> None:
         pass
 
 
+def _cli_emit(msg: str, write_log: bool = True) -> None:
+    """Print a CLI-mode status line and optionally append it to the install log."""
+    try:
+        if sys.stdout is not None:
+            print(msg, flush=True)
+        else:
+            print(msg)
+    except Exception:
+        pass
+    if not write_log:
+        return
+    try:
+        log_path = DEST_DIR / "logs" / "install.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
+
+
 def _run_cli_mode(argv: list[str]) -> int | None:
+    if argv and argv[0] in ("--install", "--repair", "--uninstall"):
+        _attach_parent_console()
+        mode = argv[0]
+        write_log = mode != "--uninstall"
+        try:
+            api = AvatarControlApi(background=False)
+            result = api.uninstall_all() if mode == "--uninstall" else api.install_or_repair()
+        except Exception as exc:
+            result = {"ok": False, "message": str(exc)}
+        ok = bool(result.get("ok"))
+        tag = "OK" if ok else "ERROR"
+        _cli_emit(f"[{tag}] {result.get('message', '')}".strip(), write_log=write_log)
+        return 0 if ok else 1
     if len(argv) >= 2 and argv[0] == "--worker":
         role = argv[1].lower()
         if role == "keeper":
@@ -1283,9 +1863,10 @@ def _log_startup_error(exc: Exception) -> None:
 
 
 def _kill_previous_instances() -> int:
-    """Terminate any lingering previous versions of Opencode Unlimited or orphaned background workers."""
+    """Terminate lingering previous GUI instances (never live background workers)."""
     current_pid = os.getpid()
     count = 0
+    cli_flags = ("--worker", "--lane", "--hop", "--doctor", "--firewall")
     try:
         import psutil
         for p in psutil.process_iter(["pid", "name", "cmdline"]):
@@ -1295,12 +1876,14 @@ def _kill_previous_instances() -> int:
                     continue
                 name = (p.info["name"] or "").lower()
                 cmd = " ".join(p.info.get("cmdline") or []).lower()
-                # Terminate any duplicate/old OpencodeUnlimited executable
+                if any(flag in cmd for flag in cli_flags):
+                    continue
+                # Terminate duplicate/old OpencodeUnlimited GUI executables
                 if "opencodeunlimited" in name:
                     p.kill()
                     count += 1
-                # Terminate any orphaned python process running old keeper/guard/ui scripts
-                elif "python" in name and any(x in cmd for x in ("warp_keeper.py", "zen_guard.py", "avatar_ui.py")):
+                # Terminate orphaned python GUI processes (avatar_ui.py only)
+                elif "python" in name and "avatar_ui.py" in cmd:
                     p.kill()
                     count += 1
             except Exception:
@@ -1317,14 +1900,13 @@ def main() -> int:
     if cli_rc is not None:
         return cli_rc
 
-    # Auto-kill previous versions or orphaned background tasks so only one clean instance runs
-    _kill_previous_instances()
-
-    existing = ctypes.windll.user32.FindWindowW(None, WINDOW_TITLE)
+    existing = _find_existing_window()
     if existing:
-        ctypes.windll.user32.ShowWindow(ctypes.c_void_p(existing), 9)  # SW_RESTORE
-        ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(existing))
+        _focus_existing_window(existing)
         return 0
+
+    # Clean up any lingering duplicate GUI instance before starting a new one.
+    _kill_previous_instances()
 
     if not _is_webview2_available():
         _prompt_webview2_install()

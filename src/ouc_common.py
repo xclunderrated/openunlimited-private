@@ -44,7 +44,9 @@ _WARP_CANDIDATES = (
 )
 
 _OPENCODE_CANDIDATES = (
+    LOCAL_APPDATA / "Programs" / "ai.opencode.desktop" / "opencode-cli.exe",
     LOCAL_APPDATA / "Programs" / "ai.opencode.desktop" / "resources" / "opencode-cli.exe",
+    LOCAL_APPDATA / "Programs" / "OpencodeUnlimited" / "opencode.exe",
     Path.home() / ".opencode" / "bin" / "opencode.exe",
     LOCAL_APPDATA / "opencode" / "opencode.exe",
     Path.home() / ".bun" / "bin" / "opencode.exe",
@@ -90,6 +92,18 @@ _FALLBACK_OPENCODE_AAAA = (
 )
 
 _IPV6_RE = re.compile(r"\b([0-9a-fA-F:]+:[0-9a-fA-F:]+)\b")
+_WARP_ERROR_RE = re.compile(
+    r"(?im)(^\s*(?:error|err)\s*:"
+    r"|\bold registration is still around\b"
+    r"|\bfailed to communicate with the warp api\b"
+    r"|\bregistration (?:is )?missing\b"
+    r"|\bnot registered\b)"
+)
+
+
+def warp_output_is_error(output: str | None) -> bool:
+    """Return True when warp-cli reported an error even if it exited 0."""
+    return bool(_WARP_ERROR_RE.search(output or ""))
 
 
 def ensure_dirs() -> None:
@@ -174,15 +188,22 @@ def find_opencode_cli() -> str | None:
 
 def find_opencode_desktop() -> str | None:
     """Locate OpenCode Desktop GUI executable if installed."""
-    # 1. Check running processes first
+    # 1. Check running processes first (strictly desktop processes, never the
+    # npm/CLI `opencode.exe`, which shares the executable name on some installs).
     try:
         import psutil
         for p in psutil.process_iter(["name", "exe"]):
             try:
                 name = (p.info["name"] or "").lower()
                 exe = p.info["exe"] or ""
-                if name == "opencode.exe" and BRAND not in exe.lower():
-                    if Path(exe).is_file():
+                if not exe or BRAND in exe.lower() or not Path(exe).is_file():
+                    continue
+                low = exe.lower()
+                if "opencode-desktop" in name:
+                    return str(exe)
+                if name == "opencode.exe" and "node_modules" not in low and "\\npm\\" not in low:
+                    parent = Path(exe).parent
+                    if (parent / "opencode-desktop.dll").is_file() or "ai.opencode.desktop" in low:
                         return str(exe)
             except Exception:
                 pass
@@ -190,11 +211,15 @@ def find_opencode_desktop() -> str | None:
         pass
 
     candidates = (
+        LOCAL_APPDATA / "Programs" / "ai.opencode.desktop" / "opencode-desktop.exe",
         LOCAL_APPDATA / "Programs" / "ai.opencode.desktop" / "OpenCode.exe",
+        LOCAL_APPDATA / "Programs" / "ai.opencode.desktop" / "opencode.exe",
+        LOCAL_APPDATA / "Programs" / "OpenCode" / "opencode-desktop.exe",
         LOCAL_APPDATA / "Programs" / "OpenCode" / "OpenCode.exe",
         LOCAL_APPDATA / "OpenCode" / "OpenCode.exe",
         Path(r"C:\Program Files\OpenCode\OpenCode.exe"),
-        Path(r"C:\Program Files\ai.opencode.desktop\OpenCode.exe"),
+        Path(r"C:\Program Files\ai.opencode.desktop\opencode-desktop.exe"),
+        Path(r"C:\Program Files\OpenCode\opencode-desktop.exe"),
         Path(r"C:\Program Files (x86)\OpenCode\OpenCode.exe"),
         Path(r"C:\Program Files (x86)\ai.opencode.desktop\OpenCode.exe"),
     )
@@ -218,7 +243,15 @@ def find_opencode_desktop() -> str | None:
                     try:
                         sc = shell.CreateShortCut(str(lnk))
                         target_path = sc.Targetpath
-                        if target_path and Path(target_path).is_file() and target_path.lower().endswith("opencode.exe"):
+                        if not target_path:
+                            continue
+                        low = target_path.lower()
+                        if "node_modules" in low or "\\npm\\" in low:
+                            continue
+                        if (
+                            Path(target_path).is_file()
+                            and low.endswith(("opencode.exe", "opencode-desktop.exe"))
+                        ):
                             return str(target_path)
                     except Exception:
                         pass
@@ -238,15 +271,33 @@ def run_warp(
     if not exe:
         return 1, "warp-cli.exe not found"
 
-    for attempt in ([exe, "--accept-tos", *args], [exe, *args]):
+    last_out = ""
+    attempts = ([exe, "--accept-tos", *args], [exe, *args])
+    for idx, attempt in enumerate(attempts):
         try:
             res = run_hidden(attempt, timeout=timeout)
             out = (res.stdout or "") + ("\n" + res.stderr if res.stderr else "")
-            if res.returncode == 0:
-                return 0, out.strip()
+            out = out.strip()
+            last_out = out
+            rc = res.returncode
+            if rc == 0 and not warp_output_is_error(out):
+                return 0, out
+            # Only retry without --accept-tos when the flag itself was rejected;
+            # for real WARP errors retrying the same command just doubles load.
+            low = out.lower()
+            if idx == 0 and (
+                "accept-tos" in low
+                or "unexpected argument" in low
+                or "unrecognized" in low
+                or "unknown argument" in low
+            ):
+                continue
+            return (rc if rc != 0 else 1), out
         except Exception as exc:
-            out = str(exc)
-    return 1, out.strip()
+            last_out = str(exc)
+            if idx == 0:
+                continue
+    return 1, last_out
 
 
 def warp_mode(warp_bin: str | None = None) -> str:
@@ -265,8 +316,26 @@ def warp_mode(warp_bin: str | None = None) -> str:
     return ""
 
 
+def _warp_reason_text(reason: object) -> str:
+    if isinstance(reason, str):
+        return reason.strip()
+    if isinstance(reason, dict):
+        parts: list[str] = []
+        for key, value in reason.items():
+            if key == "SettingsChanged":
+                continue
+            if isinstance(value, str):
+                parts.append(f"{key}:{value}")
+            elif isinstance(value, dict):
+                for k2, v2 in value.items():
+                    if isinstance(v2, (str, int, float)) and not isinstance(v2, bool):
+                        parts.append(f"{k2}:{v2}")
+        return " ".join(parts)
+    return ""
+
+
 def warp_status(warp_bin: str | None = None) -> tuple[bool, str, str]:
-    """Return (is_connected, mode_name, raw_text) for WARP."""
+    """Return (is_connected, mode_name, detail_text) for WARP."""
     rc, out = run_warp(["-j", "status"], warp_bin=warp_bin, timeout=8.0)
     if rc == 0 and out.startswith("{"):
         try:
@@ -288,14 +357,114 @@ def warp_status(warp_bin: str | None = None) -> tuple[bool, str, str]:
                     mode = ",".join(op_mode.keys())
             if not mode:
                 mode = warp_mode(warp_bin=warp_bin)
-            return connected, mode, status
+            detail = status
+            reason_text = _warp_reason_text(reason)
+            if reason_text:
+                detail = f"{status} ({reason_text})"
+            return connected, mode, detail
         except Exception:
             pass
 
     rc2, out2 = run_warp(["status"], warp_bin=warp_bin, timeout=8.0)
     first = out2.splitlines()[0] if out2 else ""
     connected = rc2 == 0 and "Connected" in first and "Disconnected" not in first
-    return connected, "", first
+    return connected, "", out2.strip() or first
+
+
+def warp_scope_ready(warp_bin: str, scope: str, check_socks: bool = True) -> bool:
+    """Return True when WARP is connected and usable in the requested scope."""
+    connected, mode, _ = warp_status(warp_bin)
+    if not connected:
+        return False
+    mode_l = (mode or "").lower()
+    if scope == "isolated":
+        if "proxy" not in mode_l:
+            return False
+        if not check_socks:
+            return True
+        try:
+            from tor_manager import test_socks5_alive
+            return bool(test_socks5_alive(40000))
+        except Exception:
+            return False
+    if "proxy" in mode_l:
+        return False
+    return bool(get_warp_local_v6())
+
+
+def warp_apply_scope(
+    warp_bin: str,
+    scope: str,
+    force_mode: bool = False,
+    set_protocol: bool = True,
+) -> None:
+    """Configure WARP protocol and operation mode for the requested scope."""
+    if set_protocol:
+        run_warp(["tunnel", "protocol", "set", "WireGuard"], warp_bin=warp_bin)
+    cur_mode = "" if force_mode else warp_mode(warp_bin).lower()
+    if scope == "isolated":
+        run_warp(["proxy", "port", "40000"], warp_bin=warp_bin)
+        if force_mode or "proxy" not in cur_mode:
+            run_warp(["mode", "proxy"], warp_bin=warp_bin)
+    else:
+        if force_mode or "warp" not in cur_mode:
+            run_warp(["mode", "warp"], warp_bin=warp_bin)
+
+
+def _warp_registration_present(warp_bin: str) -> bool:
+    rc, out = run_warp(["-j", "registration", "show"], warp_bin=warp_bin, timeout=8.0)
+    return rc == 0 and bool(out.strip()) and not warp_output_is_error(out)
+
+
+def warp_reregister(warp_bin: str, max_attempts: int = 3) -> tuple[bool, str]:
+    """Delete any old WARP registration and create a fresh one, with retries.
+
+    Handles the asynchronous "Old registration is still around" response and
+    transient "Failed to communicate with the WARP API" errors without rapid
+    loops. Caller should hold the OpencodeUnlimitedWarpOp mutex.
+    """
+    max_attempts = max(1, int(max_attempts))
+    run_warp(["disconnect"], warp_bin=warp_bin, timeout=10.0)
+    last_msg = "unknown registration error"
+    for attempt in range(max_attempts):
+        # Delete registration (tolerate "not registered" / already gone).
+        rc_del, out_del = run_warp(["registration", "delete"], warp_bin=warp_bin, timeout=15.0)
+        # Wait until the old registration is visibly gone before creating new.
+        wait_deadline = time.monotonic() + 5.0
+        while _warp_registration_present(warp_bin) and time.monotonic() < wait_deadline:
+            time.sleep(0.4)
+        if _warp_registration_present(warp_bin):
+            # Deletion was asynchronous or rejected; give it one more explicit try.
+            rc_del, out_del = run_warp(["registration", "delete"], warp_bin=warp_bin, timeout=15.0)
+            time.sleep(0.8)
+        # Extra settle time for WARP backend cleanup.
+        time.sleep(0.4)
+
+        rc_new, out_new = run_warp(["registration", "new"], warp_bin=warp_bin, timeout=20.0)
+        if rc_new == 0 and not warp_output_is_error(out_new):
+            return True, out_new or "registration created"
+
+        last_msg = out_new or out_del or "registration new failed"
+        low = last_msg.lower()
+        if "old registration is still around" in low:
+            # Delete left a lingering backend registration; loop, delete again.
+            time.sleep(1.0)
+            continue
+        if "already registered" in low:
+            return True, last_msg
+        if (
+            "communicate with the warp api" in low
+            or "timeout" in low
+            or "timed out" in low
+            or "network" in low
+        ):
+            if attempt + 1 < max_attempts:
+                time.sleep(min(2.0 * (attempt + 1), 5.0))
+                continue
+            return False, last_msg
+        if attempt + 1 < max_attempts:
+            time.sleep(1.0)
+    return False, last_msg
 
 
 def is_cloudflare_v6(addr: str) -> bool:
@@ -336,77 +505,107 @@ def get_warp_local_v6() -> str | None:
     return None
 
 
+def _extract_v6_candidate(text: str) -> str:
+    """Extract an IPv6 address from a Cloudflare trace or plain IP echo response."""
+    if not text:
+        return ""
+    if "ip=" in text:
+        for line in text.splitlines():
+            if not line.startswith("ip="):
+                continue
+            cand = line.split("=", 1)[1].strip()
+            try:
+                if isinstance(ipaddress.ip_address(cand), ipaddress.IPv6Address):
+                    return cand
+            except ValueError:
+                pass
+        return ""
+    cand = text.strip().splitlines()[0].strip() if text.strip() else ""
+    try:
+        if isinstance(ipaddress.ip_address(cand), ipaddress.IPv6Address):
+            return cand
+    except ValueError:
+        pass
+    return ""
+
+
 def get_egress_v6(timeout: float = 8.0) -> str:
-    """Query external IPv6 egress via curl.exe or urllib using Cloudflare trace endpoints."""
+    """Query the external IPv6 egress for the active WARP scope.
+
+    Isolated (app-only) scope queries strictly through WARP's local SOCKS5
+    proxy on 127.0.0.1:40000 and never falls back to the host's native
+    connection. Full TUN scope queries directly over IPv6 with environment
+    proxies disabled.
+    """
+    scope = "isolated"
+    try:
+        from proxy_chain import get_egress_config
+        raw = str(get_egress_config().get("warp_scope", "isolated") or "isolated").strip().lower()
+        scope = "tun" if raw == "tun" else "isolated"
+    except Exception:
+        pass
+
     curl = shutil.which("curl.exe") or shutil.which("curl")
+    # api6.ipify.org is IPv6-only, so it reliably reports the WARP IPv6 egress
+    # both through the app-only SOCKS5 proxy and via TUN.
     endpoints = (
-        "https://1.1.1.1/cdn-cgi/trace",
-        "https://cloudflare.com/cdn-cgi/trace",
+        "https://api6.ipify.org",
         "https://api64.ipify.org",
+        "https://cloudflare.com/cdn-cgi/trace",
+        "https://1.1.1.1/cdn-cgi/trace",
     )
 
+    if scope == "isolated":
+        if curl:
+            for ep in endpoints:
+                try:
+                    res = run_hidden(
+                        [
+                            curl,
+                            "-x",
+                            "socks5h://127.0.0.1:40000",
+                            "--noproxy",
+                            "",
+                            "-s",
+                            "-m",
+                            str(int(timeout)),
+                            ep,
+                        ],
+                        timeout=timeout + 1.5,
+                    )
+                    cand = _extract_v6_candidate(res.stdout.strip())
+                    if cand:
+                        return cand
+                except Exception:
+                    pass
+        return ""
+
+    # Full TUN scope: direct IPv6 requests, ignoring stale proxy env variables.
     if curl:
-        # 1. Try SOCKS5 proxy port 40000 (isolated mode)
         for ep in endpoints:
             try:
                 res = run_hidden(
-                    [curl, "-x", "socks5h://127.0.0.1:40000", "-s", "-m", str(int(timeout)), ep],
+                    [curl, "--noproxy", "*", "-6", "-s", "-m", str(int(timeout)), ep],
                     timeout=timeout + 1.5,
                 )
-                text = res.stdout.strip()
-                if "ip=" in text:
-                    for line in text.splitlines():
-                        if line.startswith("ip="):
-                            cand = line.split("=", 1)[1].strip()
-                            if ":" in cand:
-                                ipaddress.IPv6Address(cand)
-                                return cand
-                elif ":" in text:
-                    ipaddress.IPv6Address(text)
-                    return text
+                cand = _extract_v6_candidate(res.stdout.strip())
+                if cand:
+                    return cand
             except Exception:
                 pass
 
-        # 2. Try native IPv6 (-6) via TUN adapter
-        for ep in endpoints:
-            try:
-                res = run_hidden(
-                    [curl, "-6", "-s", "-m", str(int(timeout)), ep],
-                    timeout=timeout + 1.5,
-                )
-                text = res.stdout.strip()
-                if "ip=" in text:
-                    for line in text.splitlines():
-                        if line.startswith("ip="):
-                            cand = line.split("=", 1)[1].strip()
-                            if ":" in cand:
-                                ipaddress.IPv6Address(cand)
-                                return cand
-                elif ":" in text:
-                    ipaddress.IPv6Address(text)
-                    return text
-            except Exception:
-                pass
-
-    # 3. Direct urllib fallback
+    # Direct urllib fallback (TUN scope only), bypassing environment proxies.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for ep in endpoints:
         try:
             req = urllib.request.Request(ep, headers={"User-Agent": "curl/8.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 text = resp.read().decode("utf-8", errors="replace").strip()
-                if "ip=" in text:
-                    for line in text.splitlines():
-                        if line.startswith("ip="):
-                            cand = line.split("=", 1)[1].strip()
-                            if ":" in cand:
-                                ipaddress.IPv6Address(cand)
-                                return cand
-                elif ":" in text:
-                    ipaddress.IPv6Address(text)
-                    return text
+            cand = _extract_v6_candidate(text)
+            if cand:
+                return cand
         except Exception:
             pass
-    return ""
     return ""
 
 
@@ -441,7 +640,8 @@ def is_keeper_paused() -> bool:
 def keeper_pause_ctx(reason: str, seconds: int = 180) -> Iterator[None]:
     """Temporarily pause warp-keeper ticks while rotating WARP registration."""
     ensure_dirs()
-    payload = {"until": time.time() + seconds, "reason": reason, "pid": os.getpid()}
+    token = f"{os.getpid()}:{time.time_ns()}"
+    payload = {"until": time.time() + seconds, "reason": reason, "pid": os.getpid(), "token": token}
     try:
         PAUSE_FILE.write_text(json.dumps(payload), encoding="utf-8")
     except Exception:
@@ -450,7 +650,93 @@ def keeper_pause_ctx(reason: str, seconds: int = 180) -> Iterator[None]:
         yield
     finally:
         try:
-            PAUSE_FILE.unlink(missing_ok=True)
+            current = json.loads(PAUSE_FILE.read_text(encoding="utf-8"))
+            # Another process may have replaced our pause with a longer one.
+            if current.get("token") == token:
+                PAUSE_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+@contextlib.contextmanager
+def state_file_lock(timeout: float = 5.0) -> Iterator[None]:
+    """Cross-process mutex guarding shared guard state read-modify-write cycles."""
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
+        kernel32.ReleaseMutex.restype = ctypes.c_bool
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+        handle = kernel32.CreateMutexW(None, False, "Local\\OpencodeUnlimitedState")
+    except Exception:
+        yield
+        return
+    if not handle:
+        yield
+        return
+    acquired = False
+    try:
+        rc = kernel32.WaitForSingleObject(handle, int(max(0.0, timeout) * 1000))
+        acquired = rc in (0x00000000, 0x00000080)  # WAIT_OBJECT_0 / WAIT_ABANDONED
+        yield
+    finally:
+        try:
+            if acquired:
+                kernel32.ReleaseMutex(handle)
+            kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+
+
+@contextlib.contextmanager
+def named_mutex_lock(name: str, timeout: float = 30.0) -> Iterator[bool]:
+    """Cross-process/cross-thread Windows mutex; yields True when acquired."""
+    handle = None
+    acquired = False
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
+        kernel32.ReleaseMutex.restype = ctypes.c_bool
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+        handle = kernel32.CreateMutexW(None, False, f"Local\\{name}")
+    except Exception:
+        yield True
+        return
+    if not handle:
+        yield True
+        return
+    try:
+        rc = kernel32.WaitForSingleObject(handle, int(max(0.0, timeout) * 1000))
+        acquired = rc in (0x00000000, 0x00000080)  # WAIT_OBJECT_0 / WAIT_ABANDONED
+        yield acquired
+    finally:
+        try:
+            if acquired:
+                kernel32.ReleaseMutex(handle)
+            kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+
+
+def write_json_atomic(path: Path, data: object) -> None:
+    """Write JSON via a temp file + atomic replace to avoid torn reads."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
         except Exception:
             pass
 
@@ -535,50 +821,46 @@ def fetch_opencode_aaaa_pool() -> list[str]:
 
 def hop_once(warp_bin: str, max_reg_tries: int = 3) -> str:
     """Perform one WARP registration rotation and return the new external IPv6."""
-    run_warp(["disconnect"], warp_bin=warp_bin)
-    time.sleep(0.8)
-    run_warp(["registration", "delete"], warp_bin=warp_bin)
-    time.sleep(0.8)
+    with named_mutex_lock("OpencodeUnlimitedWarpOp", timeout=25.0) as acquired:
+        if not acquired:
+            return ""
 
-    registered = False
-    for attempt in range(max_reg_tries):
-        rc, _ = run_warp(["registration", "new"], warp_bin=warp_bin)
-        if rc == 0:
-            registered = True
-            break
-        if attempt + 1 < max_reg_tries:
-            time.sleep(6)
+        scope = "isolated"
+        try:
+            from proxy_chain import get_egress_config
+            scope = str(get_egress_config().get("warp_scope", "isolated") or "isolated").strip().lower()
+        except Exception:
+            pass
+        if scope not in ("isolated", "tun"):
+            scope = "isolated"
 
-    if not registered:
+        ok, reg_msg = warp_reregister(warp_bin, max_attempts=max(1, int(max_reg_tries)))
+        if not ok:
+            # Best-effort recovery: never leave WARP disconnected after a
+            # transient registration/API failure if an old registration remains.
+            warp_apply_scope(warp_bin, scope, set_protocol=True)
+            run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+            return ""
+
+        # Re-assert scope/mode explicitly after a fresh registration.
+        warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
+        time.sleep(0.6)
+        run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+
+        for idx in range(8):
+            if warp_scope_ready(warp_bin, scope, check_socks=True):
+                v6 = get_egress_v6(timeout=5.0)
+                if v6:
+                    return v6
+                if scope == "tun":
+                    local_v6 = get_warp_local_v6()
+                    if local_v6 and is_cloudflare_v6(local_v6):
+                        return local_v6
+            time.sleep(2.0)
+            connected, _, _ = warp_status(warp_bin)
+            if idx in (1, 3, 5) or not connected:
+                if not connected:
+                    run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+                else:
+                    warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
         return ""
-
-    scope = "isolated"
-    try:
-        from proxy_chain import get_egress_config
-        scope = get_egress_config().get("warp_scope", "isolated")
-    except Exception:
-        pass
-
-    time.sleep(1.2)
-    if scope == "isolated":
-        run_warp(["proxy", "port", "40000"], warp_bin=warp_bin)
-        run_warp(["mode", "proxy"], warp_bin=warp_bin)
-    else:
-        run_warp(["mode", "warp"], warp_bin=warp_bin)
-    time.sleep(0.5)
-    run_warp(["connect"], warp_bin=warp_bin)
-
-    for idx in range(12):
-        time.sleep(3)
-        connected, _, _ = warp_status(warp_bin)
-        if not connected:
-            if idx in (2, 5):
-                run_warp(["connect"], warp_bin=warp_bin)
-            continue
-        v6 = get_egress_v6(timeout=5.0)
-        if v6:
-            return v6
-        local_v6 = get_warp_local_v6()
-        if local_v6 and is_cloudflare_v6(local_v6):
-            return local_v6
-    return ""

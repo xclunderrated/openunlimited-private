@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
     Builds OpencodeUnlimited-Multi.exe v2.4.0 (standalone multi-egress Windows GUI executable).
+    Fork maintained by cluWu; based on the original Opencode Unlimited by Avatar (ShadowySphinX).
     Supports Cloudflare WARP /64, Tor Network (SOCKS5), Custom Proxies, and Clean Endpoints.
     Keeps OpencodeUnlimited-Avatar.exe completely untouched!
 #>
@@ -20,21 +21,26 @@ $SrcDir = Join-Path $Root "src"
 if (-not (Test-Path (Join-Path $SrcDir "avatar_ui.py"))) {
     $SrcDir = Join-Path $Root "windows"
 }
-$SpecWork = Join-Path $env:TEMP "ouc-multi-build"
+$SpecWork = Join-Path $Root ".build-tmp"
 $DistDir = $Root
 
+# Use the fork-local venv so the untouched source tree's .venv is never modified.
+$VenvDir = Join-Path $Root ".venv"
+$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
+if (-not (Test-Path $VenvPython)) {
+    throw "Fork-local venv not found at $VenvDir. Create it with: python -m venv `"$VenvDir`" then install requirements.txt."
+}
+$PyInstaller = Join-Path $VenvDir "Scripts\pyinstaller.exe"
+if (-not (Test-Path $PyInstaller)) {
+    throw "pyinstaller.exe not found in fork-local venv at $PyInstaller."
+}
 if (Test-Path $SpecWork) { Remove-Item $SpecWork -Recurse -Force -ErrorAction SilentlyContinue }
 New-Item -ItemType Directory -Force -Path $SpecWork | Out-Null
 
-$PyInstaller = Get-Command pyinstaller.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
-if (-not $PyInstaller) {
-    throw "pyinstaller.exe not found in PATH."
-}
-
-# Dynamically locate webview, pythonnet, and clr_loader packages
-$WebviewDir = ((& python -c "import webview, os; print(os.path.dirname(webview.__file__))") | Select-Object -Last 1).Trim()
-$PythonnetDir = ((& python -c "import pythonnet, os; print(os.path.dirname(pythonnet.__file__))") | Select-Object -Last 1).Trim()
-$ClrLoaderDir = ((& python -c "import clr_loader, os; print(os.path.dirname(clr_loader.__file__))") | Select-Object -Last 1).Trim()
+# Dynamically locate webview, pythonnet, and clr_loader packages from the fork venv
+$WebviewDir = ((& $VenvPython -c "import webview, os; print(os.path.dirname(webview.__file__))") | Select-Object -Last 1).Trim()
+$PythonnetDir = ((& $VenvPython -c "import pythonnet, os; print(os.path.dirname(pythonnet.__file__))") | Select-Object -Last 1).Trim()
+$ClrLoaderDir = ((& $VenvPython -c "import clr_loader, os; print(os.path.dirname(clr_loader.__file__))") | Select-Object -Last 1).Trim()
 
 $WvHooks = Join-Path $WebviewDir "__pyinstaller"
 $PnHooks = Join-Path $PythonnetDir "_pyinstaller"
@@ -99,7 +105,8 @@ $ArgsList = @(
     "--hidden-import", "doctor",
     "--hidden-import", "tor_manager",
     "--hidden-import", "proxy_chain",
-    "--hidden-import", "clean_endpoint"
+    "--hidden-import", "clean_endpoint",
+    "--hidden-import", "auto_resume"
 )
 
 if (Test-Path $WvHooks) {

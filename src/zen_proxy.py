@@ -31,6 +31,25 @@ PINNED_HOSTS = {
 }
 
 
+def _active_egress_mode() -> str:
+    try:
+        from proxy_chain import get_egress_config
+        mode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
+        return mode if mode in ("warp", "clean", "tor", "custom") else "warp"
+    except Exception:
+        return "warp"
+
+
+def _warp_edge_pool() -> list[str]:
+    """Only WARP/Clean modes use pinned Cloudflare edge AAAA pool lookups."""
+    if _active_egress_mode() not in ("warp", "clean"):
+        return []
+    try:
+        return list(fetch_opencode_aaaa_pool() or [])
+    except Exception:
+        return []
+
+
 class _WarpState:
     """Thread-safe cache for active WARP IPv6 and auto-rotated pinned edge."""
 
@@ -61,11 +80,18 @@ class _WarpState:
                 mtime = reroll_file.stat().st_mtime
                 if mtime > self._reroll_mtime:
                     self._reroll_mtime = mtime
-                    fresh_pool = fetch_opencode_aaaa_pool() or self._pool
-                    self._pool = fresh_pool
-                    choices = [c for c in fresh_pool if c != self._edge] or fresh_pool
-                    self._edge = random.choice(choices)
-                    (LANE_DIR / "last_edge.txt").write_text(self._edge + "\n", encoding="utf-8")
+                    fresh_pool = _warp_edge_pool() or self._pool
+                    if fresh_pool:
+                        self._pool = fresh_pool
+                        choices = [c for c in fresh_pool if c != self._edge] or fresh_pool
+                        self._edge = random.choice(choices)
+                        (LANE_DIR / "last_edge.txt").write_text(self._edge + "\n", encoding="utf-8")
+            except Exception:
+                pass
+        if (not self._edge or self._edge == "auto") and self._pool:
+            self._edge = random.choice(self._pool)
+            try:
+                (LANE_DIR / "last_edge.txt").write_text(self._edge + "\n", encoding="utf-8")
             except Exception:
                 pass
 
@@ -89,17 +115,22 @@ class _WarpState:
                     prefix = normalize_v6_64(v6)
                     if prefix and self._last_prefix and prefix != self._last_prefix:
                         if not os.environ.get("OUC_PIN_EDGE"):
-                            fresh_pool = fetch_opencode_aaaa_pool() or self._pool
-                            self._pool = fresh_pool
-                            self._edge = random.choice(fresh_pool)
-                            try:
-                                (LANE_DIR / "last_edge.txt").write_text(
-                                    self._edge + "\n", encoding="utf-8"
-                                )
-                            except Exception:
-                                pass
+                            fresh_pool = _warp_edge_pool() or self._pool
+                            if fresh_pool:
+                                self._pool = fresh_pool
+                                self._edge = random.choice(fresh_pool)
+                                try:
+                                    (LANE_DIR / "last_edge.txt").write_text(
+                                        self._edge + "\n", encoding="utf-8"
+                                    )
+                                except Exception:
+                                    pass
                     if prefix:
                         self._last_prefix = prefix
+                if v6 and (not self._pool or not self._edge or self._edge == "auto"):
+                    fresh_pool = _warp_edge_pool()
+                    if fresh_pool:
+                        self._pool = fresh_pool
                 self._apply_edge_controls()
                 edge = self._edge
             if v6:
@@ -124,7 +155,8 @@ def _relay(a: socket.socket, b: socket.socket) -> None:
             if exceptional:
                 break
             if not readable:
-                break
+                # Idle keep-alive tunnels must stay open; only stop on EOF/error.
+                continue
             for src in readable:
                 dst = b if src is a else a
                 try:
@@ -174,7 +206,8 @@ def _open_warp_direct(
     scope = "isolated"
     try:
         from proxy_chain import get_egress_config
-        scope = get_egress_config().get("warp_scope", "isolated")
+        raw_scope = str(get_egress_config().get("warp_scope", "isolated") or "isolated").strip().lower()
+        scope = "tun" if raw_scope == "tun" else "isolated"
     except Exception:
         pass
 
@@ -185,22 +218,50 @@ def _open_warp_direct(
         or clean_host.endswith(".opencode.com")
     )
 
-    # 1. Isolated (App-Only) mode: tunnel via local WARP SOCKS5 proxy (port 40000)
+    # 1. Isolated (App-Only) mode: tunnel via WARP's local SOCKS5 proxy (port 40000).
     if scope == "isolated":
-        try:
+        def _connect_isolated() -> socket.socket:
             from tor_manager import open_socks5_tunnel
-            return open_socks5_tunnel(clean_host, port, socks_host="127.0.0.1", socks_port=40000, timeout=6.0)
+            return open_socks5_tunnel(
+                clean_host, port, socks_host="127.0.0.1", socks_port=40000, timeout=6.0
+            )
+
+        try:
+            return _connect_isolated()
         except Exception:
             pass
 
-        # Auto-heal: attempt fast connection if WARP service dropped
+        # Auto-heal: ask the keeper to repair WARP (backoff-aware), then retry once.
         try:
             from warp_keeper import ensure_connected
-            ensure_connected()
-            from tor_manager import open_socks5_tunnel
-            return open_socks5_tunnel(clean_host, port, socks_host="127.0.0.1", socks_port=40000, timeout=6.0)
+            if ensure_connected():
+                try:
+                    return _connect_isolated()
+                except Exception:
+                    pass
         except Exception:
             pass
+
+        if is_strict:
+            raise ConnectionRefusedError(
+                "Cloudflare WARP isolated proxy unavailable (fail-closed strict mode)"
+            )
+
+        # Non-strict resilient fallback for app-only mode. Never waits for a TUN
+        # adapter because WARP proxy mode does not provide the WinTun interface.
+        try:
+            from tor_manager import get_active_tor_target, open_socks5_tunnel
+            tor_target = get_active_tor_target()
+            if tor_target:
+                return open_socks5_tunnel(
+                    clean_host, port, socks_host=tor_target[0], socks_port=tor_target[1], timeout=8.0
+                )
+        except Exception:
+            pass
+
+        sock = socket.create_connection((clean_host, port), timeout=10.0)
+        sock.settimeout(None)
+        return sock
 
     # 2. Full System TUN mode: bind explicitly to the WARP adapter's IPv6
     if is_opencode_host:
@@ -227,14 +288,16 @@ def _open_warp_direct(
         except Exception:
             pass
 
-    # 3. Resilient failover: If WARP is down, try active Tor before failing
-    try:
-        from tor_manager import get_active_tor_target, open_socks5_tunnel
-        tor_target = get_active_tor_target()
-        if tor_target:
-            return open_socks5_tunnel(clean_host, port, socks_host=tor_target[0], socks_port=tor_target[1], timeout=8.0)
-    except Exception:
-        pass
+    # 3. Resilient failover: If WARP is down, try active Tor before failing.
+    #    Never in strict/fail-closed mode (no Tor/direct leakage).
+    if not is_strict:
+        try:
+            from tor_manager import get_active_tor_target, open_socks5_tunnel
+            tor_target = get_active_tor_target()
+            if tor_target:
+                return open_socks5_tunnel(clean_host, port, socks_host=tor_target[0], socks_port=tor_target[1], timeout=8.0)
+        except Exception:
+            pass
 
     # 4. Strict fail-closed privacy mode: only fail if explicitly enabled by user
     if is_strict:
@@ -274,22 +337,27 @@ def _open_upstream(
 
     try:
         from proxy_chain import get_egress_config, open_multi_egress_upstream
-        cfg = get_egress_config()
-        if cfg.get("mode") in ("tor", "custom"):
-            try:
-                return open_multi_egress_upstream(
-                    host,
-                    port,
-                    lambda h, p: _open_warp_direct(h, p, warp_state),
-                )
-            except Exception as exc:
-                is_strict = os.environ.get("OUC_STRICT_PROXY") == "1" or (LANE_DIR / "strict_proxy.flag").is_file()
-                if is_strict:
-                    raise ConnectionRefusedError(f"Multi-egress ({cfg.get('mode')}) upstream error: {exc}")
-                # Fall back to resilient direct path if upstream proxy dropped
-                return _open_warp_direct(clean_host, port, warp_state)
     except Exception:
-        pass
+        return _open_warp_direct(clean_host, port, warp_state)
+
+    try:
+        cfg = get_egress_config()
+    except Exception:
+        cfg = {"mode": "warp"}
+
+    if cfg.get("mode") in ("tor", "custom"):
+        try:
+            return open_multi_egress_upstream(
+                clean_host,
+                port,
+                lambda h, p: _open_warp_direct(h, p, warp_state),
+            )
+        except Exception as exc:
+            is_strict = os.environ.get("OUC_STRICT_PROXY") == "1" or (LANE_DIR / "strict_proxy.flag").is_file()
+            if is_strict:
+                raise ConnectionRefusedError(f"Multi-egress ({cfg.get('mode')}) upstream error: {exc}") from exc
+            # Non-strict mode: fall back to the resilient direct/WARP path.
+            return _open_warp_direct(clean_host, port, warp_state)
 
     return _open_warp_direct(clean_host, port, warp_state)
 
@@ -310,12 +378,18 @@ def _make_handler(warp_state: _WarpState):
 
             headers: list[bytes] = []
             content_len = 0
+            expect_continue = False
             while True:
                 line = self.rfile.readline(65536)
                 if not line or line in (b"\r\n", b"\n"):
                     break
                 low = line.decode("latin-1").lower()
                 if low.startswith("proxy-connection:"):
+                    continue
+                if low.startswith("expect:") and "100-continue" in low:
+                    # Handle locally: waiting for the client body before
+                    # replying would deadlock against Expect: 100-continue.
+                    expect_continue = True
                     continue
                 if low.startswith("content-length:"):
                     try:
@@ -370,6 +444,9 @@ def _make_handler(warp_state: _WarpState):
                 for h in headers:
                     upstream.sendall(h)
                 upstream.sendall(b"\r\n")
+                if expect_continue:
+                    self.wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                    self.wfile.flush()
                 if content_len > 0:
                     body = self.rfile.read(content_len)
                     if body:
@@ -391,11 +468,21 @@ def _make_handler(warp_state: _WarpState):
 
 def start_proxy_server(port: int = 0) -> tuple[_ThreadedTCPServer, int, str]:
     """Start the local CONNECT proxy in a background thread and return (server, port, edge)."""
-    pool = fetch_opencode_aaaa_pool()
-    chosen_edge = os.environ.get("OUC_PIN_EDGE", "").strip() or random.choice(pool)
+    mode = _active_egress_mode()
+    if mode in ("warp", "clean"):
+        pool = _warp_edge_pool()
+        chosen_edge = (
+            os.environ.get("OUC_PIN_EDGE", "").strip()
+            or (random.choice(pool) if pool else "auto")
+        )
+    else:
+        # Tor / Custom modes route through their own egress; never fetch WARP edges.
+        pool = []
+        chosen_edge = "auto"
     try:
         ensure_dirs()
-        (LANE_DIR / "last_edge.txt").write_text(chosen_edge + "\n", encoding="utf-8")
+        if chosen_edge != "auto":
+            (LANE_DIR / "last_edge.txt").write_text(chosen_edge + "\n", encoding="utf-8")
     except Exception:
         pass
 

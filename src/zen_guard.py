@@ -1,9 +1,10 @@
-"""Zen Guard for Windows: watches OpenCode's log for quota walls and rotates /64."""
+"""Zen Guard for Windows: watches OpenCode's log for quota walls and rotates egress identity."""
 
 from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
 from ouc_common import (
     GUARD_LOG_FILE,
@@ -18,13 +19,19 @@ from ouc_common import (
     hop_once,
     keeper_pause_ctx,
     normalize_v6_64,
+    state_file_lock,
+    warp_scope_ready,
+    write_json_atomic,
 )
 
 POLL_SECONDS = 10
 COOLDOWN_SECONDS = 75
-MAX_HOP_TRIES = 8
+MAX_COOLDOWN_SECONDS = 600
+QUIET_RESET_SECONDS = 900
+MAX_HOP_TRIES = 4
 BLACKLIST_MAX = 200
 MAX_READ_BYTES = 50_000_000
+SELF_RESUME_SUPPRESS_SECONDS = 15.0
 
 
 def _default_state(offset: int = 0) -> dict:
@@ -34,13 +41,77 @@ def _default_state(offset: int = 0) -> dict:
         "last_hop": 0,
         "hops": 0,
         "current": "",
+        "pending_wall": False,
+        "last_attempt": 0,
+        "cooldown_until": 0,
+        "wall_streak": 0,
+        "suppress_wall_until": 0.0,
     }
+
+
+def _log_size() -> int:
+    try:
+        return OPENCODE_LOG_FILE.stat().st_size if OPENCODE_LOG_FILE.is_file() else 0
+    except OSError:
+        return 0
+
+
+def _save_state_locked(state: dict) -> None:
+    """Persist state while the caller already owns state_file_lock()."""
+    try:
+        write_json_atomic(GUARD_STATE_FILE, state)
+    except Exception:
+        pass
+
+
+def _merge_disk_shared(state: dict) -> None:
+    """Merge concurrent UI-owned hop/blacklist updates without losing them."""
+    try:
+        disk = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(disk, dict):
+        return
+    merged: list[str] = []
+    seen: set[str] = set()
+    for src in (state.get("blacklist", []), disk.get("blacklist", [])):
+        if not isinstance(src, list):
+            continue
+        for item in src:
+            prefix = normalize_v6_64(str(item))
+            if prefix and prefix not in seen:
+                seen.add(prefix)
+                merged.append(prefix)
+    if merged or "blacklist" in disk or "blacklist" in state:
+        state["blacklist"] = merged[-BLACKLIST_MAX:]
+    try:
+        state_hops = int(state.get("hops", 0) or 0)
+        disk_hops = int(disk.get("hops", 0) or 0)
+        state_last = int(state.get("last_hop", 0) or 0)
+        disk_last = int(disk.get("last_hop", 0) or 0)
+    except Exception:
+        return
+    state["hops"] = max(state_hops, disk_hops)
+    if disk_last > state_last:
+        state["last_hop"] = disk_last
+        if disk.get("current"):
+            state["current"] = disk.get("current")
+    elif not state.get("current") and disk.get("current"):
+        state["current"] = disk.get("current")
+
+
+def _save_state(state: dict) -> None:
+    try:
+        with state_file_lock():
+            _merge_disk_shared(state)
+            _save_state_locked(state)
+    except Exception:
+        pass
 
 
 def _load_state() -> dict:
     if not GUARD_STATE_FILE.is_file():
-        offset = OPENCODE_LOG_FILE.stat().st_size if OPENCODE_LOG_FILE.is_file() else 0
-        state = _default_state(offset)
+        state = _default_state(_log_size())
         _save_state(state)
         return state
     try:
@@ -49,22 +120,29 @@ def _load_state() -> dict:
             return {**_default_state(), **data}
     except Exception:
         pass
-    return _default_state()
+    # Corrupt/unreadable state: start at the current end of the log so old
+    # quota errors do not trigger an immediate spurious rotation.
+    return _default_state(_log_size())
 
 
-def _save_state(state: dict) -> None:
+def _reload_shared_fields(state: dict) -> None:
+    """Merge UI-owned fields (blacklist, hop stats) before each poll."""
     try:
-        GUARD_STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+        disk = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
     except Exception:
-        pass
+        return
+    if isinstance(disk, dict):
+        for key in ("blacklist", "last_hop", "hops", "current", "pending_wall"):
+            if key in disk:
+                state[key] = disk[key]
 
 
 def _dispatch_auto_resume() -> None:
-    """Dispatches 'continue' to the active OpenCode session once the limit is bypassed."""
+    """Dispatch 'continue' to the active OpenCode session after a successful rotation."""
     try:
         from auto_resume import resume_active_session, is_auto_resume_enabled
         if is_auto_resume_enabled():
-            time.sleep(1.5)
+            time.sleep(1.0)
             ok, res_msg = resume_active_session()
             append_log(GUARD_LOG_FILE, f"[auto-resume] Limit bypassed -> {res_msg}")
     except Exception as exc:
@@ -88,7 +166,11 @@ def _is_burnt(state: dict, addr: str) -> bool:
 
 
 def _read_new_log_bytes(state: dict) -> bool:
-    """Return True if a QuotaExceeded wall error appeared since the last offset."""
+    """Return True if a new QuotaExceeded wall error appeared since the last offset.
+
+    Updates state["offset"] but leaves persistence to the caller (which holds
+    state_file_lock) so read + offset commit stay atomic across processes.
+    """
     if not OPENCODE_LOG_FILE.is_file():
         return False
     try:
@@ -102,17 +184,20 @@ def _read_new_log_bytes(state: dict) -> bool:
 
     delta = size - offset
     wall = False
-    if 0 < delta < MAX_READ_BYTES:
+    if delta > 0:
+        # Cap the scan window on the newest bytes if the log jumped a lot.
+        read_start = offset if delta <= MAX_READ_BYTES else max(0, size - MAX_READ_BYTES)
         try:
             with OPENCODE_LOG_FILE.open("rb") as fh:
-                fh.seek(offset)
-                chunk = fh.read(delta).decode("utf-8", errors="replace")
+                fh.seek(read_start)
+                chunk = fh.read(size - read_start).decode("utf-8", errors="replace")
             chunk_lower = chunk.lower()
             wall_patterns = (
                 "quotaexceeded",
                 "quota exceeded",
                 "quota_exceeded",
                 "free usage limit",
+                "usage limit reached",
                 "free usage exceeded",
                 "rate limit exceeded",
                 "rate_limit_exceeded",
@@ -125,36 +210,82 @@ def _read_new_log_bytes(state: dict) -> bool:
             pass
 
     state["offset"] = size
-    _save_state(state)
+    if wall and time.time() < float(state.get("suppress_wall_until", 0.0) or 0.0):
+        # Ignore quota lines emitted by our own freshly dispatched auto-resume
+        # CLI within the suppression window; offset already advanced so the
+        # stale log line cannot trigger a second rotation later.
+        wall = False
     return wall
 
 
-def _rotate(state: dict, warp_bin: str | None) -> None:
-    now = int(time.time())
+def _next_cooldown(state: dict, now: float) -> int:
+    prev = max(int(state.get("last_attempt", 0) or 0), int(state.get("last_hop", 0) or 0))
+    if prev and now - prev > QUIET_RESET_SECONDS:
+        streak = 0
+    else:
+        streak = int(state.get("wall_streak", 0) or 0)
+    streak += 1
+    cooldown = min(COOLDOWN_SECONDS * (2 ** max(0, streak - 1)), MAX_COOLDOWN_SECONDS)
+    state["wall_streak"] = streak
+    state["last_attempt"] = int(now)
+    state["cooldown_until"] = int(now + cooldown)
+    state["pending_wall"] = False
+    return int(cooldown)
 
-    # Detect active egress mode
+
+def _mark_failed_attempt(state: dict, now: float) -> int:
+    cooldown = _next_cooldown(state, now)
+    state["pending_wall"] = True
+    _save_state(state)
+    return cooldown
+
+
+def _rotate(state: dict, warp_bin: str | None) -> None:
+    now = time.time()
+
+    # Detect active egress mode and scope.
     mode = "warp"
+    scope = "isolated"
     try:
         from proxy_chain import get_egress_config
-        mode = get_egress_config().get("mode", "warp")
+        cfg = get_egress_config()
+        mode = str(cfg.get("mode", "warp") or "warp").lower()
+        scope = str(cfg.get("warp_scope", "isolated") or "isolated").lower()
     except Exception:
         pass
+    if scope not in ("isolated", "tun"):
+        scope = "isolated"
 
-    # 1. Tor Network mode: rotate Tor circuit to get a new exit node IP
+    # 1. Tor Network mode: rotate Tor circuit to get a fresh exit node IP
     if mode == "tor":
         append_log(GUARD_LOG_FILE, "wall detected in Tor mode — rotating circuit for fresh exit identity")
         try:
-            from tor_manager import rotate_tor_circuit
+            from tor_manager import get_active_tor_target, rotate_tor_circuit, start_portable_tor
+            if not get_active_tor_target():
+                ok_start, msg_start = start_portable_tor()
+                append_log(GUARD_LOG_FILE, f"Tor was not running — start: {msg_start}")
+                if not ok_start:
+                    cd = _mark_failed_attempt(state, now)
+                    append_log(GUARD_LOG_FILE, f"Tor start failed; retry in {cd}s")
+                    return
             ok, msg = rotate_tor_circuit()
-            state["last_hop"] = now
-            state["hops"] = int(state.get("hops", 0) or 0) + 1
-            _save_state(state)
-            append_log(GUARD_LOG_FILE, f"Tor rotated #{state['hops']}: {msg}")
-            _dispatch_auto_resume()
-            return
         except Exception as exc:
             append_log(GUARD_LOG_FILE, f"Tor rotation error: {exc}")
+            cd = _mark_failed_attempt(state, now)
+            append_log(GUARD_LOG_FILE, f"Tor rotation failed; retry in {cd}s")
             return
+        if not ok:
+            cd = _mark_failed_attempt(state, now)
+            append_log(GUARD_LOG_FILE, f"Tor rotation failed: {msg} (retry in {cd}s)")
+            return
+        cd = _next_cooldown(state, time.time())
+        state["last_hop"] = int(now)
+        state["hops"] = int(state.get("hops", 0) or 0) + 1
+        state["suppress_wall_until"] = time.time() + SELF_RESUME_SUPPRESS_SECONDS
+        _save_state(state)
+        append_log(GUARD_LOG_FILE, f"Tor rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
+        _dispatch_auto_resume()
+        return
 
     # 2. Custom Proxy mode: cycle proxy node in pool
     if mode == "custom":
@@ -162,23 +293,45 @@ def _rotate(state: dict, warp_bin: str | None) -> None:
         try:
             from proxy_chain import rotate_custom_proxy
             ok, msg = rotate_custom_proxy()
-            state["last_hop"] = now
-            state["hops"] = int(state.get("hops", 0) or 0) + 1
-            _save_state(state)
-            append_log(GUARD_LOG_FILE, f"Custom proxy rotated #{state['hops']}: {msg}")
-            _dispatch_auto_resume()
-            return
         except Exception as exc:
             append_log(GUARD_LOG_FILE, f"Custom proxy rotation error: {exc}")
-            state["last_hop"] = now
-            state["hops"] = int(state.get("hops", 0) or 0) + 1
-            _save_state(state)
+            cd = _mark_failed_attempt(state, now)
+            append_log(GUARD_LOG_FILE, f"Custom proxy rotation failed; retry in {cd}s")
             return
-
-    # 3. WARP / Clean Endpoint mode: rotate IPv6 /64 subnet
-    if not warp_bin:
-        append_log(GUARD_LOG_FILE, "wall detected but warp-cli is not installed for WARP rotation")
+        if not ok:
+            cd = _mark_failed_attempt(state, now)
+            append_log(GUARD_LOG_FILE, f"Custom proxy rotation failed: {msg} (retry in {cd}s)")
+            return
+        cd = _next_cooldown(state, time.time())
+        state["last_hop"] = int(now)
+        state["hops"] = int(state.get("hops", 0) or 0) + 1
+        state["suppress_wall_until"] = time.time() + SELF_RESUME_SUPPRESS_SECONDS
+        _save_state(state)
+        append_log(GUARD_LOG_FILE, f"Custom proxy rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
+        _dispatch_auto_resume()
         return
+
+    # 3. WARP / Clean Endpoint mode: verify WARP health before rotating its /64
+    if not warp_bin:
+        cd = _mark_failed_attempt(state, now)
+        append_log(GUARD_LOG_FILE, f"wall detected but warp-cli is not installed for WARP rotation (retry in {cd}s)")
+        return
+
+    if not warp_scope_ready(warp_bin, scope, check_socks=True):
+        # Try a single guarded repair; persistent failures are handled by keeper
+        # backoff, so do not rotate/blacklist while WARP itself is unhealthy.
+        try:
+            from warp_keeper import ensure_connected
+            ensure_connected(warp_bin, force=False)
+        except Exception:
+            pass
+        if not warp_scope_ready(warp_bin, scope, check_socks=True):
+            cd = _mark_failed_attempt(state, now)
+            append_log(
+                GUARD_LOG_FILE,
+                f"wall seen but WARP ({scope}) tunnel is not ready — skipping rotation (retry in {cd}s)",
+            )
+            return
 
     old_v6 = get_egress_v6(timeout=8.0) or (get_warp_local_v6() or "")
     append_log(GUARD_LOG_FILE, f"wall detected — rotating WARP /64 (was: {old_v6 or '?'})")
@@ -186,12 +339,19 @@ def _rotate(state: dict, warp_bin: str | None) -> None:
     _save_state(state)
 
     new_v6 = ""
+    tunnel_failed = False
     with keeper_pause_ctx("zen-guard", seconds=300):
         for attempt in range(1, MAX_HOP_TRIES + 1):
             cand = hop_once(warp_bin)
             if not cand:
-                append_log(GUARD_LOG_FILE, f"try {attempt}: tunnel repair failed")
-                continue
+                # Stop immediately on a tunnel/registration failure instead of
+                # hammering WARP with repeated re-registration attempts.
+                append_log(
+                    GUARD_LOG_FILE,
+                    f"try {attempt}: tunnel/registration repair failed — stopping this rotation cycle",
+                )
+                tunnel_failed = True
+                break
             if _is_burnt(state, cand):
                 append_log(
                     GUARD_LOG_FILE,
@@ -201,18 +361,23 @@ def _rotate(state: dict, warp_bin: str | None) -> None:
             new_v6 = cand
             break
 
-        if not new_v6:
+        if not new_v6 and not tunnel_failed:
             append_log(GUARD_LOG_FILE, "everything blacklisted — recycling oldest block")
             cand = hop_once(warp_bin)
             if cand:
                 new_v6 = cand
 
-    state["last_hop"] = now
     if new_v6:
+        cd = _next_cooldown(state, time.time())
+        state["last_hop"] = int(now)
         state["current"] = new_v6
         state["hops"] = int(state.get("hops", 0) or 0) + 1
+        state["suppress_wall_until"] = time.time() + SELF_RESUME_SUPPRESS_SECONDS
         _save_state(state)
-        append_log(GUARD_LOG_FILE, f"rotated #{state['hops']}: {old_v6} -> {new_v6} ✓")
+        append_log(
+            GUARD_LOG_FILE,
+            f"rotated #{state['hops']}: {old_v6} -> {new_v6} ✓ (next cooldown {cd}s)",
+        )
         try:
             from ouc_common import LANE_DIR
             (LANE_DIR / "edge_reroll").write_text(str(time.time()), encoding="utf-8")
@@ -220,10 +385,10 @@ def _rotate(state: dict, warp_bin: str | None) -> None:
             pass
         _dispatch_auto_resume()
     else:
-        _save_state(state)
+        cd = _mark_failed_attempt(state, time.time())
         append_log(
             GUARD_LOG_FILE,
-            "rotation failed — keeper will keep the tunnel alive, retrying next wall",
+            f"rotation failed — keeper will keep the tunnel alive, retrying after {cd}s cooldown",
         )
 
 
@@ -243,19 +408,34 @@ def main() -> int:
     while True:
         time.sleep(POLL_SECONDS)
         try:
-            wall = _read_new_log_bytes(state)
+            with state_file_lock():
+                _reload_shared_fields(state)
+                wall = _read_new_log_bytes(state)
+                _save_state_locked(state)
+            now = time.time()
+            cooldown_until = float(state.get("cooldown_until", 0) or 0)
+            # Respect both adaptive cooldown and the minimum interval since the
+            # last hop (including manual UI hops that only update last_hop).
+            last_hop = float(state.get("last_hop", 0) or 0)
+            if last_hop > 0:
+                cooldown_until = max(cooldown_until, last_hop + COOLDOWN_SECONDS)
+            # A wall logged during cooldown stays queued until rotation is allowed.
+            if not wall and state.get("pending_wall") and now >= cooldown_until:
+                wall = True
             if not wall:
                 continue
-            now = int(time.time())
-            last_hop = int(state.get("last_hop", 0) or 0)
-            age = now - last_hop
-            if age >= COOLDOWN_SECONDS:
-                _rotate(state, warp_bin)
-            else:
-                append_log(
-                    GUARD_LOG_FILE,
-                    f"wall seen but in cooldown ({age}s < {COOLDOWN_SECONDS}s) — waiting",
-                )
+            if now < cooldown_until:
+                if not state.get("pending_wall"):
+                    state["pending_wall"] = True
+                    _save_state(state)
+                    append_log(
+                        GUARD_LOG_FILE,
+                        f"wall seen but in cooldown ({int(cooldown_until - now)}s left) — will rotate when cooldown ends",
+                    )
+                continue
+            state["pending_wall"] = False
+            _save_state(state)
+            _rotate(state, warp_bin)
         except Exception as exc:
             append_log(GUARD_LOG_FILE, f"guard error: {exc}")
 
