@@ -8,28 +8,24 @@ Only OpenCode uses the WARP connection in **App Only (Isolated)** mode, so games
 
 ## Install
 
-**Recommended: use the offline installer — everything is included.**
+**Use the online installer: [OpencodeUnlimited-Setup.exe](https://github.com/xclunderrated/opencode-unlimited-fixed/raw/main/dist/OpencodeUnlimited-Setup.exe)**
 
-1. Download **[OpencodeUnlimited-Setup-Offline.exe](https://github.com/xclunderrated/opencode-unlimited-fixed/releases/latest)** from the Releases page.
-2. Run it.
-3. If Windows SmartScreen appears (the app is unsigned), click **More info -> Run anyway**.
+1. Download and run `OpencodeUnlimited-Setup.exe`.
+2. If Windows SmartScreen appears (the app is unsigned), click **More info -> Run anyway**.
+3. Follow the installer. It downloads and installs any missing requirements automatically:
+   - Cloudflare WARP
+   - Microsoft Edge WebView2
+   - OpenCode Desktop
+   - OpenCode CLI
 4. Approve the **UAC** prompt if Windows asks. Cloudflare WARP needs it.
-5. Follow the installer, then open **Opencode Unlimited** from the Start Menu or Desktop.
+5. Open **Opencode Unlimited** from the Start Menu or Desktop.
 
-The offline installer sets up everything needed for a fresh PC:
-
-- Cloudflare WARP
-- Microsoft Edge WebView2
-- OpenCode Desktop
-- OpenCode CLI
-
-You can uncheck anything you already have. The installer does not download anything during setup.
+You can uncheck anything you already have. Keep an internet connection during setup so missing requirements can be downloaded.
 
 > This GitHub repository is private. Sign in to GitHub with the account that was invited, otherwise the download link will show 404.
 
-### Other ways to run it
+### Other way to run it
 
-- **Online installer (in this repo):** run `dist\OpencodeUnlimited-Setup.exe`. Same install, but it downloads missing pieces from the internet during setup.
 - **Portable app:** run `OpencodeUnlimited-Multi.exe`. It installs Cloudflare WARP automatically on first launch.
 
 ---
@@ -47,7 +43,7 @@ You can uncheck anything you already have. The installer does not download anyth
 - **Full System TUN** routes all PC traffic through WARP. Use it only if you need it.
 - On first run, approve the UAC prompt if WARP needs to be installed or repaired.
 - To uninstall: **Windows Settings -> Apps -> Opencode Unlimited -> Uninstall**.
-- Blank/black window? Use the offline installer so WebView2 gets installed.
+- Blank/black window? Run the installer again so WebView2 gets installed, then reopen the app.
 - Game ping changed? Switch the mode back to **App Only (Isolated)**.
 
 ---
@@ -60,15 +56,11 @@ Needs Windows 10/11 x64, Python 3.10+ (3.12 recommended), and internet access. T
 # Build the portable app (OpencodeUnlimited-Multi.exe)
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build the offline installer with all prerequisites included (recommended)
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -Bundled
-
-# Build the small online installer (downloads missing pieces during setup)
+# Build the online installer (downloads missing pieces during setup)
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Installer
 ```
 
-- Offline installer output: `dist\OpencodeUnlimited-Setup-Offline.exe`
-- Online installer output: `dist\OpencodeUnlimited-Setup.exe`
+- Installer output: `dist\OpencodeUnlimited-Setup.exe`
 - Already built the app and only changed installer files? Add `-InstallerOnly` to skip rebuilding the app.
 
 ---

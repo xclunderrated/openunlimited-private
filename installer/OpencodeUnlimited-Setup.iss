@@ -4,10 +4,6 @@
 ; Upstream Opencode Unlimited by Avatar (ShadowySphinX) - MIT License.
 ; =====================================================================
 
-#ifndef BundledPrereqs
-  #define BundledPrereqs 0
-#endif
-
 [Setup]
 AppId={{2E9B2CB5-B106-4C41-8436-7F0D65E45260}
 AppName=Opencode Unlimited
@@ -28,11 +24,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\dist
-#if BundledPrereqs
-OutputBaseFilename=OpencodeUnlimited-Setup-Offline
-#else
 OutputBaseFilename=OpencodeUnlimited-Setup
-#endif
 SetupIconFile=assets\avatar.ico
 UninstallDisplayIcon={app}\OpencodeUnlimited-Multi.exe
 UninstallDisplayName=Opencode Unlimited
@@ -43,14 +35,8 @@ VersionInfoTextVersion=2.4.0
 VersionInfoProductTextVersion=2.4.0
 VersionInfoVersion=2.4.0.0
 VersionInfoCopyright=Copyright (c) 2026 cluWu (fork modifications) and Avatar / ShadowySphinX (upstream). MIT License.
-#if BundledPrereqs
-; Prerequisite packages are already compressed; fast non-solid compression keeps setup creation quick.
-Compression=lzma2/fast
-SolidCompression=no
-#else
 Compression=lzma2/max
 SolidCompression=yes
-#endif
 ArchiveExtraction=full
 WizardStyle=modern dynamic
 WizardImageFile=assets\wizard-large.png
@@ -70,12 +56,6 @@ Source: "payload\OpencodeUnlimited-Multi.exe"; DestDir: "{app}"; Flags: ignoreve
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\avatar.ico"; DestDir: "{app}"; Flags: ignoreversion
-#if BundledPrereqs
-Source: "prereqs\Cloudflare_WARP_Release-x64.msi"; Flags: dontcopy
-Source: "prereqs\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
-Source: "prereqs\OpencodeDesktop-Setup.exe"; Flags: dontcopy
-Source: "prereqs\opencode-windows-x64.zip"; Flags: dontcopy
-#endif
 
 [Icons]
 Name: "{group}\Opencode Unlimited"; Filename: "{app}\OpencodeUnlimited-Multi.exe"; Comment: "Open the Opencode Unlimited Control Center - crafted & built by cluWu"
@@ -115,7 +95,6 @@ var
   HasWarp, HasWebView2, HasDesktop, HasCli: Boolean;
   WarpPath, DesktopPath, CliPath, WebViewVer: String;
   WantWarp, WantWebView2, WantDesktop, WantCli: Boolean;
-  Bundled: Boolean;
   PostInstallFailures: String;
 
 // ---------------------------------------------------------------------
@@ -365,12 +344,8 @@ procedure CreatePrereqPage();
 var
   Y: Integer;
 begin
-  if Bundled then
-    PrereqPage := CreateCustomPage(wpSelectTasks, 'Prerequisites',
-      'Setup can install missing requirements from the packages bundled in this setup.')
-  else
-    PrereqPage := CreateCustomPage(wpSelectTasks, 'Prerequisites',
-      'Setup can download and install missing requirements from their official sources.');
+  PrereqPage := CreateCustomPage(wpSelectTasks, 'Prerequisites',
+    'Setup can download and install missing requirements from their official sources.');
 
   PrereqIntro := TNewStaticText.Create(PrereqPage);
   PrereqIntro.AutoSize := False;
@@ -378,10 +353,7 @@ begin
   PrereqIntro.Left := 0;
   PrereqIntro.Top := 0;
   PrereqIntro.Width := PrereqPage.SurfaceWidth - ScaleX(8);
-  if Bundled then
-    PrereqIntro.Caption := 'Select the missing items to install now. All installers are bundled in this setup; no internet connection is required. Items already on this PC are checked and grayed out.'
-  else
-    PrereqIntro.Caption := 'Select the missing items to download and install now. Items already on this PC are checked and grayed out.';
+  PrereqIntro.Caption := 'Select the missing items to download and install now. Items already on this PC are checked and grayed out.';
   PrereqIntro.Parent := PrereqPage.Surface;
   PrereqIntro.AdjustHeight;
   Y := PrereqIntro.Top + PrereqIntro.Height + ScaleY(10);
@@ -400,10 +372,7 @@ begin
   end
   else
   begin
-    if Bundled then
-      WarpCheck.Caption := 'Cloudflare WARP - install from bundled official MSI'
-    else
-      WarpCheck.Caption := 'Cloudflare WARP - download and install (official MSI)';
+    WarpCheck.Caption := 'Cloudflare WARP - download and install (official MSI)';
     WarpCheck.Checked := True;
     WarpCheck.Enabled := True;
   end;
@@ -423,10 +392,7 @@ begin
   end
   else
   begin
-    if Bundled then
-      WebViewCheck.Caption := 'Microsoft Edge WebView2 Runtime - install from bundled offline installer (required)'
-    else
-      WebViewCheck.Caption := 'Microsoft Edge WebView2 Runtime - download and install (required)';
+    WebViewCheck.Caption := 'Microsoft Edge WebView2 Runtime - download and install (required)';
     WebViewCheck.Checked := True;
     WebViewCheck.Enabled := True;
   end;
@@ -446,10 +412,7 @@ begin
   end
   else
   begin
-    if Bundled then
-      DesktopCheck.Caption := 'OpenCode Desktop - install from bundled official installer (recommended; includes CLI)'
-    else
-      DesktopCheck.Caption := 'OpenCode Desktop - download and install (recommended; includes CLI)';
+    DesktopCheck.Caption := 'OpenCode Desktop - download and install (recommended; includes CLI)';
     DesktopCheck.Checked := True;
     DesktopCheck.Enabled := True;
     DesktopCheck.OnClick := @DesktopCheckClick;
@@ -470,10 +433,7 @@ begin
   end
   else
   begin
-    if Bundled then
-      CliCheck.Caption := 'OpenCode CLI standalone - extract from bundled official zip (optional)'
-    else
-      CliCheck.Caption := 'OpenCode CLI standalone - download and install (optional)';
+    CliCheck.Caption := 'OpenCode CLI standalone - download and install (optional)';
     CliCheck.Checked := False;
     CliCheck.Enabled := True;
     CliCheck.OnClick := @CliCheckClick;
@@ -486,23 +446,14 @@ begin
   PrereqFooter.Left := 0;
   PrereqFooter.Top := Y;
   PrereqFooter.Width := PrereqPage.SurfaceWidth - ScaleX(8);
-  if Bundled then
-    PrereqFooter.Caption :=
-      'Included official packages: Cloudflare WARP MSI, Microsoft Edge WebView2 Runtime offline installer, OpenCode Desktop installer and standalone OpenCode CLI zip. No internet connection is required. Installing WARP or WebView2 asks for Windows administrator approval. OpenCode Desktop includes its CLI; the standalone CLI zip extracts opencode.exe to %USERPROFILE%\.opencode\bin.'
-  else
-    PrereqFooter.Caption :=
-      'Downloads come from official sources: Cloudflare (WARP MSI), Microsoft (WebView2 bootstrapper) and opencode.ai (OpenCode Desktop installer and CLI zip). Installing WARP or WebView2 asks for Windows administrator approval. OpenCode Desktop includes its CLI; the standalone CLI zip extracts opencode.exe to %USERPROFILE%\.opencode\bin. Internet connection required.';
+  PrereqFooter.Caption :=
+    'Downloads come from official sources: Cloudflare (WARP MSI), Microsoft (WebView2 bootstrapper) and opencode.ai (OpenCode Desktop installer and CLI zip). Installing WARP or WebView2 asks for Windows administrator approval. OpenCode Desktop includes its CLI; the standalone CLI zip extracts opencode.exe to %USERPROFILE%\.opencode\bin. Internet connection required.';
   PrereqFooter.Parent := PrereqPage.Surface;
   PrereqFooter.AdjustHeight;
 end;
 
 procedure InitializeWizard;
 begin
-#if BundledPrereqs
-  Bundled := True;
-#else
-  Bundled := False;
-#endif
   HasWarp := DetectWarp(WarpPath);
   HasWebView2 := DetectWebView2(WebViewVer);
   HasDesktop := DetectDesktop(DesktopPath);
@@ -515,22 +466,15 @@ begin
   WantDesktop := not HasDesktop;
   WantCli := False;
 
-  if Bundled then
-    Log('Prerequisite mode: bundled offline packages')
-  else
-    Log('Prerequisite mode: online download');
+  Log('Prerequisite mode: online download');
   Log('Prerequisite detection:');
   if HasWarp then Log('  WARP: ' + WarpPath) else Log('  WARP: missing');
   if HasWebView2 then Log('  WebView2: ' + WebViewVer) else Log('  WebView2: missing');
   if HasDesktop then Log('  OpenCode Desktop: ' + DesktopPath) else Log('  OpenCode Desktop: missing');
   if HasCli then Log('  OpenCode CLI: ' + CliPath) else Log('  OpenCode CLI: missing');
 
-  if Bundled then
-    DownloadPage := CreateDownloadPage('Preparing prerequisites',
-      'All selected prerequisites are included in this setup. No download is required.', nil)
-  else
-    DownloadPage := CreateDownloadPage('Downloading prerequisites',
-      'Setup is downloading the selected components from their official sources. This may take several minutes.', nil);
+  DownloadPage := CreateDownloadPage('Downloading prerequisites',
+    'Setup is downloading the selected components from their official sources. This may take several minutes.', nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
 
   CreatePrereqPage();
@@ -542,14 +486,6 @@ begin
     Result := HasWarp and HasWebView2 and HasDesktop
   else
     Result := False;
-end;
-
-function SelectedAction(const ActionVerb: String): String;
-begin
-  if Bundled then
-    Result := ActionVerb + ' from bundled package on completion'
-  else
-    Result := 'download and ' + ActionVerb + ' on completion';
 end;
 
 function UpdateReadyMemo(const Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
@@ -570,25 +506,25 @@ begin
 
   S := S + Space + 'Cloudflare WARP: ';
   if HasWarp then S := S + 'already installed'
-  else if WantWarp then S := S + SelectedAction('install')
+  else if WantWarp then S := S + 'download and install on completion'
   else S := S + 'not selected';
   S := S + NewLine;
 
   S := S + Space + 'Microsoft Edge WebView2 Runtime: ';
   if HasWebView2 then S := S + 'already installed'
-  else if WantWebView2 then S := S + SelectedAction('install')
+  else if WantWebView2 then S := S + 'download and install on completion'
   else S := S + 'not selected';
   S := S + NewLine;
 
   S := S + Space + 'OpenCode Desktop: ';
   if HasDesktop then S := S + 'already installed'
-  else if WantDesktop then S := S + SelectedAction('install')
+  else if WantDesktop then S := S + 'download and install on completion'
   else S := S + 'not selected';
   S := S + NewLine;
 
   S := S + Space + 'OpenCode CLI standalone: ';
   if HasCli then S := S + 'already available'
-  else if WantCli then S := S + SelectedAction('extract')
+  else if WantCli then S := S + 'download and extract on completion'
   else S := S + 'not selected';
   S := S + NewLine;
 
@@ -652,8 +588,6 @@ begin
 
   if CurPageID = wpReady then
   begin
-    if Bundled then
-      Exit;
     if not (WantWarp or WantWebView2 or WantDesktop or WantCli) then
     begin
       Log('Prerequisites: nothing selected for download.');
@@ -874,47 +808,12 @@ begin
   end;
 end;
 
-procedure ExtractBundledPrereqs();
-begin
-  if not Bundled then
-    Exit;
-  Log('Extracting bundled prerequisite packages to the setup temp folder...');
-  if WantWarp then
-  begin
-    Log('  Extracting ' + FILE_WARP);
-    ExtractTemporaryFile(FILE_WARP);
-  end;
-  if WantWebView2 then
-  begin
-    Log('  Extracting ' + FILE_WEBVIEW2);
-    ExtractTemporaryFile(FILE_WEBVIEW2);
-  end;
-  if WantDesktop then
-  begin
-    Log('  Extracting ' + FILE_DESKTOP);
-    ExtractTemporaryFile(FILE_DESKTOP);
-  end;
-  if WantCli then
-  begin
-    Log('  Extracting ' + FILE_CLI);
-    ExtractTemporaryFile(FILE_CLI);
-  end;
-end;
-
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
     PostInstallFailures := '';
     Log('Post-install: installing selected prerequisites and running system integration.');
-    if Bundled then
-    begin
-      try
-        ExtractBundledPrereqs();
-      except
-        AddFailure('Could not extract bundled prerequisite packages: ' + GetExceptionMessage);
-      end;
-    end;
     InstallWarpFromTemp();
     InstallWebView2FromTemp();
     InstallDesktopFromTemp();

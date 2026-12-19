@@ -12,12 +12,9 @@ venv/
 build/
 dist/*
 !dist/OpencodeUnlimited-Setup.exe
+/OpencodeUnlimited-Setup.exe
 *.spec
 .build-tmp/
-
-# Bundled installer prerequisites (downloaded on demand; too large for Git)
-installer/prereqs/*
-!installer/prereqs/README.md
 
 # OS metadata
 Thumbs.db
