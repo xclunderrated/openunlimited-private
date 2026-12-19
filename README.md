@@ -2,11 +2,11 @@
 
 Keeps your OpenCode sessions going when you hit rate limits. It automatically switches to a fresh connection and sends **"continue"** so your session picks back up.
 
-Only OpenCode uses the WARP connection in **App Only (Isolated)** mode, so games and everything else keep using your normal internet.
+Only OpenCode uses the WARP connection in **App Only (Isolated)** mode, so games and everything else keep using your normal internet. ( might not work properly)
 
 ---
 
-## Install (for friends)
+## Install
 
 **Recommended: use the offline installer — everything is included.**
 
