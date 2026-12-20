@@ -15,6 +15,12 @@ import time
 import webbrowser
 from pathlib import Path
 
+# PyInstaller exposes its onefile extraction variables in this process's
+# environment. Strip them so external children (OpenCode Desktop, terminals,
+# shims) never inherit a stale _MEI path after this process exits or updates.
+for _pyi_key in [k for k in os.environ if k.startswith("_PYI_") or k in ("_MEIPASS2", "PYINSTALLER_RESET_ENVIRONMENT")]:
+    os.environ.pop(_pyi_key, None)
+
 # Support frozen PyInstaller bundle as well as direct execution from windows/
 def _bundle_dir() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -70,7 +76,7 @@ from ouc_common import (
 from ouc_firewall import install_killswitch, is_killswitch_installed, remove_killswitch
 from warp_installer import ensure_warp_client, get_warp_install_status
 
-WINDOW_TITLE = "Opencode Unlimited v2.4.0 — Made by cluWu"
+WINDOW_TITLE = "Opencode Unlimited v2.4.1 — Made by cluWu"
 DETACHED_PROCESS = 0x00000008
 _WORKER_FILES = (
     "ouc_common.py",
@@ -1941,6 +1947,7 @@ def _log_startup_error(exc: Exception) -> None:
 def _kill_previous_instances() -> int:
     """Terminate lingering previous GUI instances (never live background workers)."""
     current_pid = os.getpid()
+    parent_pid = os.getppid()
     count = 0
     cli_flags = ("--worker", "--lane", "--hop", "--doctor", "--firewall")
     try:
@@ -1948,7 +1955,7 @@ def _kill_previous_instances() -> int:
         for p in psutil.process_iter(["pid", "name", "cmdline"]):
             try:
                 pid = p.info["pid"]
-                if pid == current_pid:
+                if pid in (current_pid, parent_pid):
                     continue
                 name = (p.info["name"] or "").lower()
                 cmd = " ".join(p.info.get("cmdline") or []).lower()

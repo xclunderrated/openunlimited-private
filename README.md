@@ -8,9 +8,9 @@ Only OpenCode uses the WARP connection in **App Only (Isolated)** mode, so games
 
 ## Install
 
-**Use the online installer: [OpencodeUnlimited-Setup.exe](https://github.com/xclunderrated/opencode-unlimited-fixed/raw/main/dist/OpencodeUnlimited-Setup.exe)**
+**Use the online installer: [OpencodeUnlimited-Setup.exe](https://github.com/xclunderrated/openunlimited/raw/main/dist/OpencodeUnlimited-Setup.exe)**
 
-1. Download and run `OpencodeUnlimited-Setup.exe`.
+1. Download and run `OpencodeUnlimited-Setup.exe`. If Opencode Unlimited is already installed, run it again: the installer finds your existing installation and updates it in place, keeping your settings and sessions.
 2. If Windows SmartScreen appears (the app is unsigned), click **More info -> Run anyway**.
 3. Follow the installer. It downloads and installs any missing requirements automatically:
    - Cloudflare WARP

@@ -1,5 +1,5 @@
 ; =====================================================================
-; Opencode Unlimited v2.4.0 - Inno Setup 7 installer script
+; Opencode Unlimited v2.4.1 - Inno Setup 7 installer script
 ; Fork maintained, crafted & built by cluWu.
 ; Upstream Opencode Unlimited by Avatar (ShadowySphinX) - MIT License.
 ; =====================================================================
@@ -7,13 +7,15 @@
 [Setup]
 AppId={{2E9B2CB5-B106-4C41-8436-7F0D65E45260}
 AppName=Opencode Unlimited
-AppVersion=2.4.0
-AppVerName=Opencode Unlimited 2.4.0
+AppVersion=2.4.1
+AppVerName=Opencode Unlimited 2.4.1
 AppPublisher=cluWu
 AppPublisherURL=https://acapyb.github.io/opencode-unlimited/
 AppSupportURL=https://github.com/acapyb/opencode-unlimited/issues
 AppUpdatesURL=https://github.com/acapyb/opencode-unlimited/releases
 DefaultDirName={localappdata}\Programs\OpencodeUnlimited
+UsePreviousAppDir=yes
+DisableDirPage=auto
 DefaultGroupName=Opencode Unlimited
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
@@ -31,9 +33,9 @@ UninstallDisplayName=Opencode Unlimited
 VersionInfoCompany=cluWu
 VersionInfoDescription=Opencode Unlimited Setup - crafted & built by cluWu
 VersionInfoProductName=Opencode Unlimited
-VersionInfoTextVersion=2.4.0
-VersionInfoProductTextVersion=2.4.0
-VersionInfoVersion=2.4.0.0
+VersionInfoTextVersion=2.4.1
+VersionInfoProductTextVersion=2.4.1
+VersionInfoVersion=2.4.1.0
 VersionInfoCopyright=Copyright (c) 2026 cluWu (fork modifications) and Avatar / ShadowySphinX (upstream). MIT License.
 Compression=lzma2/max
 SolidCompression=yes
@@ -44,7 +46,7 @@ WizardImageFileDynamicDark=assets\wizard-large-dark.png
 WizardSmallImageFile=assets\wizard-small.png
 WizardSmallImageFileDynamicDark=assets\wizard-small-dark.png
 LicenseFile=..\LICENSE
-CloseApplications=yes
+CloseApplications=force
 RestartApplications=no
 SetupLogging=yes
 
@@ -96,6 +98,46 @@ var
   WarpPath, DesktopPath, CliPath, WebViewVer: String;
   WantWarp, WantWebView2, WantDesktop, WantCli: Boolean;
   PostInstallFailures: String;
+  ExistingInstallDir, ExistingInstallVersion: String;
+
+// ---------------------------------------------------------------------
+// Existing installation detection (updates custom install locations)
+// ---------------------------------------------------------------------
+
+function DetectExistingInstall(var FoundDir, FoundVersion: String): Boolean;
+var
+  P, V: String;
+  Key: String;
+begin
+  Result := False;
+  FoundDir := '';
+  FoundVersion := '';
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{2E9B2CB5-B106-4C41-8436-7F0D65E45260}_is1';
+
+  if RegQueryStringValue(HKCU, Key, 'Inno Setup: App Path', P)
+     or RegQueryStringValue(HKCU64, Key, 'Inno Setup: App Path', P)
+     or RegQueryStringValue(HKLM64, Key, 'Inno Setup: App Path', P)
+     or RegQueryStringValue(HKLM32, Key, 'Inno Setup: App Path', P)
+     or RegQueryStringValue(HKCU, Key, 'InstallLocation', P)
+     or RegQueryStringValue(HKCU64, Key, 'InstallLocation', P)
+     or RegQueryStringValue(HKLM64, Key, 'InstallLocation', P)
+     or RegQueryStringValue(HKLM32, Key, 'InstallLocation', P) then
+  begin
+    P := RemoveQuotes(Trim(P));
+    if (Length(P) > 1) and (Copy(P, Length(P), 1) = '\') then
+      P := Copy(P, 1, Length(P) - 1);
+    if P <> '' then
+    begin
+      FoundDir := P;
+      Result := True;
+      if RegQueryStringValue(HKCU, Key, 'DisplayVersion', V)
+         or RegQueryStringValue(HKCU64, Key, 'DisplayVersion', V)
+         or RegQueryStringValue(HKLM64, Key, 'DisplayVersion', V)
+         or RegQueryStringValue(HKLM32, Key, 'DisplayVersion', V) then
+        FoundVersion := V;
+    end;
+  end;
+end;
 
 // ---------------------------------------------------------------------
 // Prerequisite detection (registry / files only, no system changes)
@@ -454,6 +496,16 @@ end;
 
 procedure InitializeWizard;
 begin
+  if DetectExistingInstall(ExistingInstallDir, ExistingInstallVersion) then
+  begin
+    Log('Existing installation detected at: ' + ExistingInstallDir +
+        ' (version ' + ExistingInstallVersion + ')');
+    Log('This setup will update the existing installation in place.');
+    WizardForm.DirEdit.Text := ExistingInstallDir;
+  end
+  else
+    Log('No existing Opencode Unlimited installation detected; using default directory.');
+
   HasWarp := DetectWarp(WarpPath);
   HasWebView2 := DetectWebView2(WebViewVer);
   HasDesktop := DetectDesktop(DesktopPath);
@@ -529,6 +581,23 @@ begin
   S := S + NewLine;
 
   Result := S;
+end;
+
+procedure StopRunningOpencodeUnlimited();
+var
+  Code, Attempt: Integer;
+begin
+  Log('Stopping any running Opencode Unlimited processes...');
+  for Attempt := 1 to 8 do
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'),
+      '/F /T /IM OpencodeUnlimited-Multi.exe', '',
+      SW_HIDE, ewWaitUntilTerminated, Code);
+    if Code = 128 then
+      Break;
+    Sleep(300);
+  end;
+  Log('Stop running app finished (last exit code ' + IntToStr(Code) + ').');
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -648,7 +717,11 @@ begin
              'Check your internet connection and try again. Click Install to retry the download, or go Back to change your selections.',
              mbError, MB_OK);
       Result := False;
+      Exit;
     end;
+
+    if Result then
+      StopRunningOpencodeUnlimited();
   end;
 end;
 
@@ -779,7 +852,7 @@ end;
 
 procedure RunSystemIntegration();
 var
-  ExePath: String;
+  ExePath, CmdPath: String;
   Code: Integer;
   Launched: Boolean;
 begin
@@ -789,8 +862,20 @@ begin
     AddFailure('Installed executable not found: ' + ExePath);
     Exit;
   end;
+  CmdPath := ExpandConstant('{tmp}\run-post-install.cmd');
+  SaveStringToFile(CmdPath,
+    '@echo off' + #13#10 +
+    'set "PYINSTALLER_RESET_ENVIRONMENT=1"' + #13#10 +
+    'set "_PYI_ARCHIVE_FILE="' + #13#10 +
+    'set "_PYI_APPLICATION_HOME_DIR="' + #13#10 +
+    'set "_PYI_PARENT_PROCESS_LEVEL="' + #13#10 +
+    'set "_PYI_SPLASH_IPC="' + #13#10 +
+    'set "_MEIPASS2="' + #13#10 +
+    '"' + ExePath + '" --install' + #13#10 +
+    'exit /b %ERRORLEVEL%' + #13#10, False);
   Log('Running post-install integration: "' + ExePath + '" --install');
-  Launched := Exec(ExePath, '--install', ExpandConstant('{app}'),
+  Launched := Exec(ExpandConstant('{sys}\cmd.exe'),
+    '/D /S /C "' + CmdPath + '"', ExpandConstant('{app}'),
     SW_HIDE, ewWaitUntilTerminated, Code);
   if not Launched then
   begin
@@ -810,6 +895,9 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+    StopRunningOpencodeUnlimited();
+
   if CurStep = ssPostInstall then
   begin
     PostInstallFailures := '';
