@@ -8,11 +8,16 @@ so the model continues generating autonomously while the user is away from their
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sqlite3
 import subprocess
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 from pathlib import Path
 
 from ouc_common import (
@@ -27,6 +32,44 @@ from ouc_common import (
 AUTO_RESUME_FLAG = LANE_DIR / "auto_resume.flag"
 AUTO_RESUME_STATE_FILE = LANE_DIR / "auto_resume_state.json"
 AUTO_RESUME_MIN_INTERVAL = 12.0
+AUTO_RESUME_API_RETRY_SECONDS = 7.0
+AUTO_RESUME_PENDING_TTL_SECONDS = 300.0
+
+
+def _opencode_home() -> Path:
+    return Path.home()
+
+
+def _opencode_db_path() -> Path:
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or (_opencode_home() / ".local" / "share"))
+    return data_home / "opencode" / "opencode.db"
+
+
+def _opencode_service_files() -> list[Path]:
+    """Candidate OpenCode service registration files, newest format first."""
+    files: list[Path] = []
+    env_file = os.environ.get("OPENCODE_SERVICE_FILE", "").strip()
+    if env_file:
+        files.append(Path(env_file))
+    home = _opencode_home()
+    state_home = Path(os.environ.get("XDG_STATE_HOME") or (home / ".local" / "state"))
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share"))
+    files.extend(
+        [
+            state_home / "opencode" / "service.json",
+            data_home / "opencode" / "service.json",
+            config_home / "opencode" / "service.json",
+        ]
+    )
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for path in files:
+        key = str(path).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
 
 
 def is_auto_resume_enabled() -> bool:
@@ -45,12 +88,8 @@ def set_auto_resume(enable: bool) -> None:
     AUTO_RESUME_FLAG.write_text("1\n" if enable else "0\n", encoding="utf-8")
 
 
-def get_latest_session_info() -> tuple[str, str, str] | None:
-    """Query opencode.db for the most recently active non-archived session.
-
-    Returns (session_id, directory, title) or None.
-    """
-    db_path = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+def _query_session_db(where: str, params: tuple = ()) -> tuple[str, str, str] | None:
+    db_path = _opencode_db_path()
     if not db_path.is_file():
         return None
     conn = None
@@ -59,9 +98,8 @@ def get_latest_session_info() -> tuple[str, str, str] | None:
         conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=3.0)
         cur = conn.cursor()
         cur.execute(
-            "SELECT id, directory, title FROM session_v2 "
-            "WHERE time_archived IS NULL "
-            "ORDER BY time_updated DESC LIMIT 1"
+            f"SELECT id, directory, title FROM session_v2 {where} LIMIT 1",
+            params,
         )
         row = cur.fetchone()
         if row and row[0]:
@@ -74,6 +112,183 @@ def get_latest_session_info() -> tuple[str, str, str] | None:
                 conn.close()
             except Exception:
                 pass
+    return None
+
+
+def get_latest_session_info() -> tuple[str, str, str] | None:
+    """Query opencode.db for the most recently active non-archived root session.
+
+    Returns (session_id, directory, title) or None.
+    """
+    # Prefer root sessions; fall back to any session for older schemas/data.
+    info = _query_session_db(
+        "WHERE time_archived IS NULL AND parent_id IS NULL "
+        "ORDER BY time_updated DESC"
+    )
+    if info:
+        return info
+    return _query_session_db(
+        "WHERE time_archived IS NULL ORDER BY time_updated DESC"
+    )
+
+
+def get_session_info(session_id: str) -> tuple[str, str, str] | None:
+    """Look up a specific session's (id, directory, title) in opencode.db."""
+    if not session_id:
+        return None
+    return _query_session_db("WHERE id = ?", (session_id,))
+
+
+def discover_opencode_service() -> dict | None:
+    """Read the local OpenCode server registration (URL, password, PID)."""
+    best: dict | None = None
+    fallback_password = ""
+    fallback_pid = 0
+    fallback_version = ""
+    for path in _opencode_service_files():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        candidate_url = (
+            data.get("url")
+            or data.get("serverURL")
+            or data.get("server_url")
+            or data.get("baseUrl")
+            or ""
+        )
+        candidate_pw = data.get("password") or data.get("token") or ""
+        candidate_pw = candidate_pw if isinstance(candidate_pw, str) else ""
+        candidate_pid = 0
+        try:
+            candidate_pid = int(data.get("pid") or 0)
+        except Exception:
+            pass
+        candidate_version = str(data.get("version") or "")
+        if candidate_pw and not fallback_password:
+            fallback_password = candidate_pw
+        if candidate_pid and not fallback_pid:
+            fallback_pid = candidate_pid
+        if candidate_version and not fallback_version:
+            fallback_version = candidate_version
+        if not isinstance(candidate_url, str) or not candidate_url.strip():
+            continue
+        candidate_url = candidate_url.strip()
+        if not candidate_url.lower().startswith(("http://", "https://")):
+            candidate_url = "http://" + candidate_url
+        record = {
+            "url": candidate_url.rstrip("/"),
+            "password": candidate_pw,
+            "pid": candidate_pid,
+            "version": candidate_version,
+        }
+        if record["password"]:
+            return record
+        if best is None:
+            best = record
+    if best is None:
+        return None
+    if not best["password"]:
+        best["password"] = fallback_password
+    if not best["pid"]:
+        best["pid"] = fallback_pid
+    if not best["version"]:
+        best["version"] = fallback_version
+    return best
+
+
+def _api_request(
+    service: dict,
+    method: str,
+    path: str,
+    payload: dict | None = None,
+    timeout: float = 5.0,
+) -> tuple[int, object, str]:
+    """Call the local OpenCode HTTP API without going through any HTTP proxy."""
+    base = str(service.get("url") or "").rstrip("/")
+    if not base:
+        return 0, None, "OpenCode service URL is missing"
+    url = base + path
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    password = str(service.get("password") or "")
+    if password:
+        token = base64.b64encode(f"opencode:{password}".encode("utf-8")).decode("ascii")
+        headers["Authorization"] = f"Basic {token}"
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    last_error = ""
+    for auth_try in range(2):
+        req = urllib.request.Request(url, data=data, headers=dict(headers), method=method.upper())
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                raw = resp.read()
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code)
+            try:
+                raw = exc.read()
+            except Exception:
+                raw = b""
+            if status == 401 and auth_try == 0 and password:
+                # Older builds accepted a bearer token instead of basic auth.
+                headers["Authorization"] = f"Bearer {password}"
+                continue
+            body = _decode_api_body(raw)
+            message = ""
+            if isinstance(body, dict):
+                message = str(body.get("message") or body.get("_tag") or "")
+            return status, body, message or f"HTTP {status}"
+        except Exception as exc:
+            last_error = str(exc)
+            return 0, None, last_error
+        body = _decode_api_body(raw)
+        return status, body, ""
+    return 0, None, last_error or "request failed"
+
+
+def _decode_api_body(raw: bytes) -> object:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8", errors="replace"))
+    except Exception:
+        return raw.decode("utf-8", errors="replace")
+
+
+def get_latest_session_via_api(service: dict) -> tuple[str, str, str] | None:
+    """Ask the running OpenCode service for the newest active root session."""
+    try:
+        status, body, _ = _api_request(
+            service,
+            "GET",
+            "/api/session?limit=10&order=desc&parentID=null&archived=false",
+            timeout=3.0,
+        )
+    except Exception:
+        return None
+    if status != 200 or not isinstance(body, dict):
+        return None
+    items = body.get("data")
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        sid = item.get("id")
+        if not isinstance(sid, str) or not sid.startswith("ses_"):
+            continue
+        location = item.get("location")
+        directory = ""
+        if isinstance(location, dict):
+            directory = str(location.get("directory") or "")
+        title = str(item.get("title") or "")
+        return sid, directory, title
     return None
 
 
@@ -100,6 +315,7 @@ def _record_dispatch(method: str, session_id: str = "", pid: int = 0) -> None:
                     "last_pid": int(pid or 0),
                 }
             )
+            st.pop("pending_message", None)
             write_json_atomic(AUTO_RESUME_STATE_FILE, st)
     except Exception:
         pass
@@ -112,6 +328,221 @@ def _recently_dispatched() -> float:
     except Exception:
         last = 0.0
     return max(0.0, AUTO_RESUME_MIN_INTERVAL - (time.time() - last))
+
+
+def _get_or_create_message_id(session_id: str) -> str:
+    """Reuse an idempotent prompt ID until it succeeds so retries never duplicate."""
+    try:
+        with state_file_lock():
+            st = _load_dispatch_state()
+            pending = st.get("pending_message")
+            if isinstance(pending, dict):
+                try:
+                    age = time.time() - float(pending.get("created", 0) or 0)
+                except Exception:
+                    age = AUTO_RESUME_PENDING_TTL_SECONDS + 1
+                if (
+                    pending.get("session_id") == session_id
+                    and pending.get("id")
+                    and age < AUTO_RESUME_PENDING_TTL_SECONDS
+                ):
+                    return str(pending["id"])
+            message_id = f"msg_{uuid.uuid4().hex}"
+            st["pending_message"] = {
+                "session_id": session_id,
+                "id": message_id,
+                "created": time.time(),
+            }
+            write_json_atomic(AUTO_RESUME_STATE_FILE, st)
+            return message_id
+    except Exception:
+        return f"msg_{uuid.uuid4().hex}"
+
+
+def _clear_pending_message(message_id: str = "") -> None:
+    try:
+        with state_file_lock():
+            st = _load_dispatch_state()
+            pending = st.get("pending_message")
+            if not isinstance(pending, dict):
+                return
+            if not message_id or pending.get("id") == message_id:
+                st.pop("pending_message", None)
+                write_json_atomic(AUTO_RESUME_STATE_FILE, st)
+    except Exception:
+        pass
+
+
+def _prompt_session_via_api(service: dict, session_id: str) -> tuple[str, str]:
+    """POST 'continue' to a session via the OpenCode API with safe retries.
+
+    Returns (outcome, message) where outcome is one of:
+    ok, not_found, permanent, unreachable, error.
+    """
+    if not session_id:
+        return "not_found", "No OpenCode session to resume."
+    if not service or not service.get("url"):
+        return "unreachable", "OpenCode local service not found."
+    path = f"/api/session/{urllib.parse.quote(session_id, safe='')}/prompt"
+    message_id = _get_or_create_message_id(session_id)
+    payload = {
+        "id": message_id,
+        "text": "continue",
+        "resume": True,
+        "delivery": "steer",
+    }
+    deadline = time.monotonic() + AUTO_RESUME_API_RETRY_SECONDS
+    attempt = 0
+    last_msg = "OpenCode API request failed"
+    while True:
+        attempt += 1
+        status, body, error = _api_request(
+            service,
+            "POST",
+            path,
+            payload=payload,
+            timeout=4.0,
+        )
+        if status in (200, 201, 202, 204):
+            _clear_pending_message(message_id)
+            return "ok", f"sent API 'continue' to session {session_id[:8]}..."
+        if status == 404:
+            _clear_pending_message(message_id)
+            return "not_found", f"session {session_id[:8]}... not found in OpenCode service"
+        if status in (400, 401, 403, 409, 422):
+            _clear_pending_message(message_id)
+            return "permanent", f"OpenCode API rejected 'continue' for {session_id[:8]}...: {error or status}"
+        last_msg = f"OpenCode API error for {session_id[:8]}...: {error or status}"
+        if time.monotonic() >= deadline:
+            outcome = "unreachable" if status == 0 else "error"
+            return outcome, last_msg
+        time.sleep(min(0.5 * attempt, 1.5))
+
+
+def send_continue_via_api(
+    session_id: str,
+    service: dict | None = None,
+) -> tuple[bool, str]:
+    """Send 'continue' directly through the shared local OpenCode service API."""
+    svc = service or discover_opencode_service()
+    if not svc:
+        return False, "OpenCode local service not found."
+    outcome, msg = _prompt_session_via_api(svc, session_id)
+    return outcome == "ok", msg
+
+
+def _goal_storage_key(session_id: str) -> str:
+    # OpenCode's built-in goal plugin stores state under
+    # plugin:<utf16be hex of plugin id>:session:<sessionID>.
+    plugin_hex = "opencode.goal".encode("utf-16-be").hex()
+    return f"plugin:{plugin_hex}:session:{session_id}"
+
+
+def get_goal_state(session_id: str) -> dict | None:
+    """Read the session's /goal state from OpenCode's storage table (read-only)."""
+    if not session_id:
+        return None
+    db_path = _opencode_db_path()
+    if not db_path.is_file():
+        return None
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=3.0)
+        cur = conn.cursor()
+        row = cur.execute(
+            "SELECT value FROM kv WHERE key = ?",
+            (_goal_storage_key(session_id),),
+        ).fetchone()
+        if not row or not row[0]:
+            return None
+        value = row[0]
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        data = json.loads(value)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return None
+
+
+def _goal_should_auto_resume(goal: dict | None) -> bool:
+    """Resume goals that were paused because the session failed or restarted."""
+    if not isinstance(goal, dict):
+        return False
+    if str(goal.get("status") or "").lower() != "paused":
+        return False
+    reason = str(goal.get("reason") or "").strip().lower()
+    if not reason:
+        return True
+    # Only auto-resume reasons the goal plugin itself emits for infrastructure
+    # failures. Explicit user pauses and goal-reviewer verdicts (which may
+    # contain arbitrary text such as "error") must never be overridden.
+    if reason.startswith("the session failed"):
+        return True
+    if "server restarted" in reason:
+        return True
+    if reason.startswith("the goal stopped after an error"):
+        return True
+    return False
+
+
+def resume_goal_via_api(service: dict, session_id: str) -> tuple[bool, str]:
+    """Run `/goal resume` on a paused goal through the OpenCode service API."""
+    if not service or not service.get("url") or not session_id:
+        return False, "OpenCode service unavailable for goal resume."
+    path = f"/api/session/{urllib.parse.quote(session_id, safe='')}/command"
+    payload = {"name": "goal", "text": "resume", "delivery": "steer"}
+    deadline = time.monotonic() + 4.0
+    attempt = 0
+    last_error = ""
+    while True:
+        attempt += 1
+        status, body, error = _api_request(
+            service,
+            "POST",
+            path,
+            payload=payload,
+            timeout=4.0,
+        )
+        if status in (200, 201, 202, 204):
+            return True, f"resumed /goal for session {session_id[:8]}..."
+        if status in (400, 401, 403, 404, 409, 422):
+            return False, f"/goal resume not applied for {session_id[:8]}...: {error or status}"
+        if status == 500:
+            message = ""
+            if isinstance(body, dict):
+                message = str(body.get("message") or "")
+            # Typical when the goal is no longer paused (already resumed).
+            if "no paused goal" in (message or error).lower():
+                current = get_goal_state(session_id)
+                if isinstance(current, dict) and str(current.get("status") or "").lower() == "active":
+                    return True, f"/goal already active for session {session_id[:8]}..."
+                return False, f"/goal not paused for session {session_id[:8]}...: {message or error or status}"
+            last_error = message or error or str(status)
+        else:
+            last_error = error or str(status)
+        if time.monotonic() >= deadline:
+            return False, f"/goal resume failed for {session_id[:8]}...: {last_error}"
+        time.sleep(min(0.5 * attempt, 1.5))
+
+
+def resume_goal_if_needed(service: dict, session_id: str) -> str:
+    """Resume a failure-paused /goal for this session, returning a log suffix."""
+    try:
+        goal = get_goal_state(session_id)
+        if not _goal_should_auto_resume(goal):
+            return ""
+        ok, msg = resume_goal_via_api(service, session_id)
+        return f"; {msg}" if ok else f"; note: {msg}"
+    except Exception as exc:
+        return f"; goal resume note: {exc}"
 
 
 def _find_running_resume(session_id: str = "") -> int | None:
@@ -263,8 +694,12 @@ def send_continue_keystroke() -> bool:
         return False
 
 
-def resume_active_session() -> tuple[bool, str]:
-    """Resume the active OpenCode session with a 'continue' prompt."""
+def resume_active_session(preferred_session_id: str = "") -> tuple[bool, str]:
+    """Resume the active OpenCode session with a 'continue' prompt.
+
+    `preferred_session_id` is the session that actually hit the quota wall when
+    known (parsed from OpenCode's log); otherwise the newest session is used.
+    """
     if not is_auto_resume_enabled():
         return False, "Auto-resume is disabled."
 
@@ -277,20 +712,66 @@ def resume_active_session() -> tuple[bool, str]:
             return False, f"auto-resume dispatched recently; waiting {int(wait_left)}s"
 
         oc = find_opencode_cli()
-        sess = get_latest_session_info()
-        details = []
+        service = discover_opencode_service()
+        api_sess = get_latest_session_via_api(service) if service else None
+        db_sess = get_latest_session_info()
+        preferred = (preferred_session_id or "").strip()
 
-        # 1. Preferred: send 'continue' to the visible OpenCode Desktop or
-        #    terminal window so the existing session continues directly.
+        # Build ordered unique target IDs: the exact session that hit the wall
+        # first, then the newest session reported by the service/database.
+        target_ids: list[str] = []
+        for candidate in (
+            preferred,
+            api_sess[0] if api_sess else "",
+            db_sess[0] if db_sess else "",
+        ):
+            if candidate and candidate not in target_ids:
+                target_ids.append(candidate)
+
+        details: list[str] = []
+
+        # 1. Primary: send 'continue' directly through the local OpenCode
+        #    service API. This works for Desktop and CLI clients regardless of
+        #    which window is focused (or whether the UI is open at all), and
+        #    queues the message into the exact session.
+        if service and target_ids:
+            for sid in target_ids:
+                outcome, msg = _prompt_session_via_api(service, sid)
+                details.append(msg)
+                if outcome == "ok":
+                    goal_note = resume_goal_if_needed(service, sid)
+                    _record_dispatch("api", sid)
+                    return True, f"{msg}{goal_note}"
+                if outcome == "not_found":
+                    # Try the next candidate session.
+                    continue
+                # Service unreachable, auth/permission rejection, or another
+                # hard error: no point spamming other session IDs here.
+                break
+
+        # Resolve metadata for fallback methods.
+        sess = None
+        for sid in target_ids:
+            info = get_session_info(sid) or (api_sess if api_sess and api_sess[0] == sid else None) or (
+                db_sess if db_sess and db_sess[0] == sid else None
+            )
+            if info:
+                sess = info
+                break
+        if not sess and (api_sess or db_sess):
+            sess = api_sess or db_sess
+
+        # 2. Fallback: send keystroke to a visible/focused OpenCode window.
         if send_continue_keystroke():
-            sid = sess[0] if sess else ""
+            sid = sess[0] if sess else (target_ids[0] if target_ids else "")
             _record_dispatch("keystroke", sid)
             return True, "sent keystroke 'continue' to active OpenCode window"
 
-        # 2. Fallback: run the CLI resume through the local WARP lane proxy.
+        # 3. Fallback: run the CLI resume through the local WARP lane proxy.
         #    Never fall back to an unproxied CLI spawn (that only logs more quota walls).
         if not oc or not sess:
-            return False, "No active OpenCode window or resumable session found."
+            reason = details[-1] if details else "No active OpenCode session found."
+            return False, f"No OpenCode API/window/CLI resume available: {reason}"
 
         sess_id, directory, title = sess
         running = _find_running_resume(sess_id)

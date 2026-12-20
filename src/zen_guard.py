@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -32,6 +33,7 @@ MAX_HOP_TRIES = 4
 BLACKLIST_MAX = 200
 MAX_READ_BYTES = 50_000_000
 SELF_RESUME_SUPPRESS_SECONDS = 15.0
+_SESSION_ID_RE = re.compile(r"""sessionID["']?\s*[:=]\s*["']?(ses_[A-Za-z0-9]+)""")
 
 
 def _default_state(offset: int = 0) -> dict:
@@ -46,6 +48,7 @@ def _default_state(offset: int = 0) -> dict:
         "cooldown_until": 0,
         "wall_streak": 0,
         "suppress_wall_until": 0.0,
+        "pending_session": "",
     }
 
 
@@ -132,19 +135,28 @@ def _reload_shared_fields(state: dict) -> None:
     except Exception:
         return
     if isinstance(disk, dict):
-        for key in ("blacklist", "last_hop", "hops", "current", "pending_wall"):
+        for key in ("blacklist", "last_hop", "hops", "current", "pending_wall", "pending_session"):
             if key in disk:
                 state[key] = disk[key]
 
 
-def _dispatch_auto_resume() -> None:
+def _dispatch_auto_resume(session_id: str = "") -> None:
     """Dispatch 'continue' to the active OpenCode session after a successful rotation."""
     try:
         from auto_resume import resume_active_session, is_auto_resume_enabled
-        if is_auto_resume_enabled():
-            time.sleep(1.0)
-            ok, res_msg = resume_active_session()
-            append_log(GUARD_LOG_FILE, f"[auto-resume] Limit bypassed -> {res_msg}")
+        if not is_auto_resume_enabled():
+            return
+        last_msg = ""
+        # Retry a couple of times in case the local OpenCode service is still
+        # busy cleaning up the failed request (retries are idempotent).
+        for attempt in range(1, 3):
+            time.sleep(1.0 if attempt == 1 else 2.0)
+            ok, res_msg = resume_active_session(session_id)
+            if ok:
+                append_log(GUARD_LOG_FILE, f"[auto-resume] Limit bypassed -> {res_msg}")
+                return
+            last_msg = res_msg
+        append_log(GUARD_LOG_FILE, f"[auto-resume] Limit bypassed -> failed: {last_msg}")
     except Exception as exc:
         append_log(GUARD_LOG_FILE, f"[auto-resume] note: {exc}")
 
@@ -191,7 +203,6 @@ def _read_new_log_bytes(state: dict) -> bool:
             with OPENCODE_LOG_FILE.open("rb") as fh:
                 fh.seek(read_start)
                 chunk = fh.read(size - read_start).decode("utf-8", errors="replace")
-            chunk_lower = chunk.lower()
             wall_patterns = (
                 "quotaexceeded",
                 "quota exceeded",
@@ -204,8 +215,21 @@ def _read_new_log_bytes(state: dict) -> bool:
                 "429 too many requests",
                 "free-tier usage limit",
             )
-            if any(p in chunk_lower for p in wall_patterns):
+            wall_sessions: list[str] = []
+            for line in chunk.splitlines():
+                line_lower = line.lower()
+                if not any(p in line_lower for p in wall_patterns):
+                    continue
                 wall = True
+                match = _SESSION_ID_RE.search(line)
+                if match:
+                    wall_sessions.append(match.group(1))
+            if wall and not wall_sessions:
+                matches = _SESSION_ID_RE.findall(chunk)
+                if matches:
+                    wall_sessions.append(matches[-1])
+            if wall:
+                state["pending_session"] = wall_sessions[-1] if wall_sessions else ""
         except OSError:
             pass
 
@@ -215,6 +239,7 @@ def _read_new_log_bytes(state: dict) -> bool:
         # CLI within the suppression window; offset already advanced so the
         # stale log line cannot trigger a second rotation later.
         wall = False
+        state["pending_session"] = ""
     return wall
 
 
@@ -240,7 +265,7 @@ def _mark_failed_attempt(state: dict, now: float) -> int:
     return cooldown
 
 
-def _rotate(state: dict, warp_bin: str | None) -> None:
+def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
     now = time.time()
 
     # Detect active egress mode and scope.
@@ -282,9 +307,10 @@ def _rotate(state: dict, warp_bin: str | None) -> None:
         state["last_hop"] = int(now)
         state["hops"] = int(state.get("hops", 0) or 0) + 1
         state["suppress_wall_until"] = time.time() + SELF_RESUME_SUPPRESS_SECONDS
+        state["pending_session"] = ""
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Tor rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
-        _dispatch_auto_resume()
+        _dispatch_auto_resume(session_id)
         return
 
     # 2. Custom Proxy mode: cycle proxy node in pool
@@ -306,9 +332,10 @@ def _rotate(state: dict, warp_bin: str | None) -> None:
         state["last_hop"] = int(now)
         state["hops"] = int(state.get("hops", 0) or 0) + 1
         state["suppress_wall_until"] = time.time() + SELF_RESUME_SUPPRESS_SECONDS
+        state["pending_session"] = ""
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Custom proxy rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
-        _dispatch_auto_resume()
+        _dispatch_auto_resume(session_id)
         return
 
     # 3. WARP / Clean Endpoint mode: verify WARP health before rotating its /64
@@ -373,6 +400,7 @@ def _rotate(state: dict, warp_bin: str | None) -> None:
         state["current"] = new_v6
         state["hops"] = int(state.get("hops", 0) or 0) + 1
         state["suppress_wall_until"] = time.time() + SELF_RESUME_SUPPRESS_SECONDS
+        state["pending_session"] = ""
         _save_state(state)
         append_log(
             GUARD_LOG_FILE,
@@ -383,7 +411,7 @@ def _rotate(state: dict, warp_bin: str | None) -> None:
             (LANE_DIR / "edge_reroll").write_text(str(time.time()), encoding="utf-8")
         except Exception:
             pass
-        _dispatch_auto_resume()
+        _dispatch_auto_resume(session_id)
     else:
         cd = _mark_failed_attempt(state, time.time())
         append_log(
@@ -433,9 +461,10 @@ def main() -> int:
                         f"wall seen but in cooldown ({int(cooldown_until - now)}s left) — will rotate when cooldown ends",
                     )
                 continue
+            pending_session = str(state.get("pending_session", "") or "")
             state["pending_wall"] = False
             _save_state(state)
-            _rotate(state, warp_bin)
+            _rotate(state, warp_bin, pending_session)
         except Exception as exc:
             append_log(GUARD_LOG_FILE, f"guard error: {exc}")
 
