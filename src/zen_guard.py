@@ -10,9 +10,11 @@ from pathlib import Path
 from ouc_common import (
     GUARD_LOG_FILE,
     GUARD_STATE_FILE,
+    LANE_DIR,
     OPENCODE_LOG_FILE,
     acquire_mutex,
     append_log,
+    clear_transient_opencode_caches,
     ensure_dirs,
     find_warp_cli,
     get_egress_v6,
@@ -33,6 +35,7 @@ MAX_HOP_TRIES = 4
 BLACKLIST_MAX = 200
 MAX_READ_BYTES = 50_000_000
 SELF_RESUME_SUPPRESS_SECONDS = 15.0
+AUTO_DEEP_RESET_EVERY = 2
 _SESSION_ID_RE = re.compile(r"""sessionID["']?\s*[:=]\s*["']?(ses_[A-Za-z0-9]+)""")
 
 
@@ -42,6 +45,8 @@ def _default_state(offset: int = 0) -> dict:
         "offset": offset,
         "last_hop": 0,
         "hops": 0,
+        "hops_since_deep_reset": 0,
+        "auto_deep_resets": 0,
         "current": "",
         "pending_wall": False,
         "last_attempt": 0,
@@ -135,9 +140,87 @@ def _reload_shared_fields(state: dict) -> None:
     except Exception:
         return
     if isinstance(disk, dict):
-        for key in ("blacklist", "last_hop", "hops", "current", "pending_wall", "pending_session"):
+        for key in (
+            "blacklist",
+            "last_hop",
+            "hops",
+            "hops_since_deep_reset",
+            "auto_deep_resets",
+            "current",
+            "pending_wall",
+            "pending_session",
+        ):
             if key in disk:
                 state[key] = disk[key]
+
+
+def _maybe_auto_deep_reset(state: dict) -> bool:
+    """Run a cache/edge/blacklist deep reset after every AUTO_DEEP_RESET_EVERY rotations.
+
+    The quota-wall rotation itself has already completed, so this only performs
+    the local cleanup and state reset (no second network hop).
+    """
+    count = int(state.get("hops_since_deep_reset", 0) or 0) + 1
+    state["hops_since_deep_reset"] = count
+    if count < AUTO_DEEP_RESET_EVERY:
+        _save_state(state)
+        return False
+
+    cleared: list[str] = []
+    try:
+        cleared = clear_transient_opencode_caches()
+    except Exception as exc:
+        append_log(GUARD_LOG_FILE, f"auto deep reset cache cleanup note: {exc}")
+
+    try:
+        LANE_DIR.mkdir(parents=True, exist_ok=True)
+        (LANE_DIR / "edge_override.txt").write_text("auto\n", encoding="utf-8")
+    except Exception:
+        pass
+
+    auto_count = int(state.get("auto_deep_resets", 0) or 0) + 1
+    state["blacklist"] = []
+    state["hops_since_deep_reset"] = 0
+    state["auto_deep_resets"] = auto_count
+    try:
+        with state_file_lock():
+            try:
+                disk = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
+                if not isinstance(disk, dict):
+                    disk = {}
+            except Exception:
+                disk = {}
+            try:
+                state_hops = int(state.get("hops", 0) or 0)
+                disk_hops = int(disk.get("hops", 0) or 0)
+                state_last = int(state.get("last_hop", 0) or 0)
+                disk_last = int(disk.get("last_hop", 0) or 0)
+            except Exception:
+                state_hops = disk_hops = state_last = disk_last = 0
+            for key in ("offset", "suppress_wall_until"):
+                if key in state:
+                    disk[key] = state[key]
+            disk["hops"] = max(state_hops, disk_hops)
+            if state_last >= disk_last:
+                disk["last_hop"] = state_last
+                if state.get("current"):
+                    disk["current"] = state["current"]
+            elif not disk.get("current") and state.get("current"):
+                disk["current"] = state["current"]
+            # _save_state merges blacklist entries from disk, so write the clear atomically here.
+            disk["blacklist"] = []
+            disk["hops_since_deep_reset"] = 0
+            disk["auto_deep_resets"] = auto_count
+            write_json_atomic(GUARD_STATE_FILE, disk)
+    except Exception as exc:
+        append_log(GUARD_LOG_FILE, f"auto deep reset state note: {exc}")
+
+    append_log(
+        GUARD_LOG_FILE,
+        f"auto deep reset #{auto_count} after {AUTO_DEEP_RESET_EVERY} rotations "
+        f"(caches: {', '.join(cleared) or 'clean'}; blacklist and edge pin reset)",
+    )
+    return True
 
 
 def _dispatch_auto_resume(session_id: str = "") -> None:
@@ -310,6 +393,7 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         state["pending_session"] = ""
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Tor rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
+        _maybe_auto_deep_reset(state)
         _dispatch_auto_resume(session_id)
         return
 
@@ -335,6 +419,7 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         state["pending_session"] = ""
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Custom proxy rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
+        _maybe_auto_deep_reset(state)
         _dispatch_auto_resume(session_id)
         return
 
@@ -411,6 +496,7 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
             (LANE_DIR / "edge_reroll").write_text(str(time.time()), encoding="utf-8")
         except Exception:
             pass
+        _maybe_auto_deep_reset(state)
         _dispatch_auto_resume(session_id)
     else:
         cd = _mark_failed_attempt(state, time.time())

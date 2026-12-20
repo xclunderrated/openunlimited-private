@@ -202,7 +202,7 @@ def _download_with_urllib(dest: Path) -> tuple[bool, str]:
     try:
         req = urllib.request.Request(
             WARP_DOWNLOAD_URL,
-            headers={"User-Agent": "OpencodeUnlimited/2.4.1 (WARP auto-install)"},
+            headers={"User-Agent": "OpencodeUnlimited/2.4.2 (WARP auto-install)"},
         )
         # Download the official installer directly; never route it through the
         # local Zen proxy that may itself be waiting for WARP.

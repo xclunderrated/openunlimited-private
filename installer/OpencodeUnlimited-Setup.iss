@@ -1,5 +1,5 @@
 ; =====================================================================
-; Opencode Unlimited v2.4.1 - Inno Setup 7 installer script
+; Opencode Unlimited v2.4.2 - Inno Setup 7 installer script
 ; Fork maintained, crafted & built by cluWu.
 ; Upstream Opencode Unlimited by Avatar (ShadowySphinX) - MIT License.
 ; =====================================================================
@@ -7,8 +7,8 @@
 [Setup]
 AppId={{2E9B2CB5-B106-4C41-8436-7F0D65E45260}
 AppName=Opencode Unlimited
-AppVersion=2.4.1
-AppVerName=Opencode Unlimited 2.4.1
+AppVersion=2.4.2
+AppVerName=Opencode Unlimited 2.4.2
 AppPublisher=cluWu
 AppPublisherURL=https://github.com/xclunderrated/openunlimited
 AppSupportURL=https://github.com/xclunderrated/openunlimited/issues
@@ -33,9 +33,9 @@ UninstallDisplayName=Opencode Unlimited
 VersionInfoCompany=cluWu
 VersionInfoDescription=Opencode Unlimited Setup - crafted & built by cluWu
 VersionInfoProductName=Opencode Unlimited
-VersionInfoTextVersion=2.4.1
-VersionInfoProductTextVersion=2.4.1
-VersionInfoVersion=2.4.1.0
+VersionInfoTextVersion=2.4.2
+VersionInfoProductTextVersion=2.4.2
+VersionInfoVersion=2.4.2.0
 VersionInfoCopyright=Copyright (c) 2026 cluWu (fork modifications) and Avatar / ShadowySphinX (upstream). MIT License.
 Compression=lzma2/max
 SolidCompression=yes

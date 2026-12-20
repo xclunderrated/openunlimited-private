@@ -781,6 +781,51 @@ def write_json_atomic(path: Path, data: object) -> None:
             pass
 
 
+def clear_transient_opencode_caches(
+    home_dir: Path | None = None,
+    local_appdata: Path | None = None,
+) -> list[str]:
+    """Remove transient OpenCode caches without touching chats, service state, or tool binaries."""
+    cleared: list[str] = []
+    home = home_dir or Path.home()
+    appdata = local_appdata or LOCAL_APPDATA
+    share_dir = home / ".local" / "share" / "opencode"
+    targets = [
+        share_dir / "storage",
+        share_dir / "olliecode-fingerprint.json",
+        appdata / "opencode" / "cache",
+    ]
+    for target in targets:
+        try:
+            if target.is_file():
+                target.unlink(missing_ok=True)
+                cleared.append(target.name)
+            elif target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+                cleared.append(target.name)
+        except Exception:
+            pass
+
+    # Keep cached tool binaries (ripgrep/opencode-pty); clear only other cache entries.
+    cache_dir = home / ".cache" / "opencode"
+    if cache_dir.is_dir():
+        try:
+            for child in list(cache_dir.iterdir()):
+                if child.name.lower() == "bin":
+                    continue
+                try:
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        child.unlink(missing_ok=True)
+                    cleared.append(child.name)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return cleared
+
+
 def acquire_mutex(name: str) -> int | None:
     """Acquire a named Windows mutex; returns handle if newly owned, else None."""
     kernel32 = ctypes.windll.kernel32

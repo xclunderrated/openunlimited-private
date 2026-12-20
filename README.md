@@ -42,6 +42,7 @@ You can uncheck anything you already have. Keep an internet connection during se
 - **App Only (Isolated)** does not change your system-wide internet route, so games and other apps should not lag.
 - **Full System TUN** routes all PC traffic through WARP. Use it only if you need it.
 - On first run, approve the UAC prompt if WARP needs to be installed or repaired.
+- **Deep Reset** clears transient local caches, resets the /64 blacklist and edge pin, and rotates the active route. It also runs automatically after every 2 automatic rotations. It keeps your chats and does not reset OpenCode's session/project headers or make your client anonymous.
 - To uninstall: **Windows Settings -> Apps -> Opencode Unlimited -> Uninstall**.
 - Blank/black window? Run the installer again so WebView2 gets installed, then reopen the app.
 - Game ping changed? Switch the mode back to **App Only (Isolated)**.

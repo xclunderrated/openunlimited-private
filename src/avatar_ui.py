@@ -50,6 +50,7 @@ from ouc_common import (
     TASK_GUARD,
     TASK_KEEPER,
     append_log,
+    clear_transient_opencode_caches,
     ensure_dirs,
     fetch_opencode_aaaa_pool,
     find_opencode_cli,
@@ -76,7 +77,7 @@ from ouc_common import (
 from ouc_firewall import install_killswitch, is_killswitch_installed, remove_killswitch
 from warp_installer import ensure_warp_client, get_warp_install_status
 
-WINDOW_TITLE = "Opencode Unlimited v2.4.1 — Made by cluWu"
+WINDOW_TITLE = "Opencode Unlimited v2.4.2 — Made by cluWu"
 DETACHED_PROCESS = 0x00000008
 _WORKER_FILES = (
     "ouc_common.py",
@@ -1447,45 +1448,28 @@ class AvatarControlApi:
         return {"ok": True, "pool": pool, "message": f"Found {len(pool)} live opencode.ai IPv6 edges."}
 
     def deep_reset_identity(self) -> dict:
-        """Deep clean transient caches & rotate network identity without touching user chats/sessions."""
-        import shutil, tempfile
+        """Clear transient local caches, reset guard state, and rotate the network route.
 
-        cleared: list[str] = []
-
-        # Clear transient client caches only (never touch opencode.db or user chat sessions!)
-        base_dir = Path.home() / ".local" / "share" / "opencode"
-        if base_dir.is_dir():
-            for item_name in ("storage", "olliecode-fingerprint.json"):
-                target = base_dir / item_name
-                if target.is_file():
-                    try:
-                        target.unlink(missing_ok=True)
-                        cleared.append(item_name)
-                    except Exception:
-                        pass
-                elif target.is_dir():
-                    try:
-                        shutil.rmtree(target, ignore_errors=True)
-                        cleared.append(item_name)
-                    except Exception:
-                        pass
-
-        for extra_cache in [
-            Path.home() / ".cache" / "opencode",
-            Path.home() / ".local" / "state" / "opencode",
-            Path(os.environ.get("LOCALAPPDATA", "")) / "opencode" / "cache" if os.environ.get("LOCALAPPDATA") else None,
-            Path(tempfile.gettempdir()) / "opencode",
-        ]:
-            if extra_cache and extra_cache.is_dir():
-                try:
-                    shutil.rmtree(extra_cache, ignore_errors=True)
-                    cleared.append(extra_cache.name)
-                except Exception:
-                    pass
+        Chats and OpenCode session/project identifiers are intentionally preserved.
+        """
+        cleared = clear_transient_opencode_caches()
 
         # Clear guard blacklist and reset edge override
         self.clear_blacklist()
         self.set_edge_override("auto")
+        if GUARD_STATE_FILE.is_file():
+            try:
+                with state_file_lock():
+                    try:
+                        st = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
+                        if not isinstance(st, dict):
+                            st = {}
+                    except Exception:
+                        st = {}
+                    st["hops_since_deep_reset"] = 0
+                    write_json_atomic(GUARD_STATE_FILE, st)
+            except Exception:
+                pass
 
         mode = "warp"
         try:
@@ -1526,7 +1510,11 @@ class AvatarControlApi:
 
         return {
             "ok": True,
-            "message": f"Deep reset complete. Cleared cache: {', '.join(cleared) or 'clean'}. Sessions preserved. {rot_msg}",
+            "message": (
+                f"Deep reset complete. Cleared local caches: {', '.join(cleared) or 'clean'}; "
+                f"reset /64 blacklist and edge pin. Chats preserved. {rot_msg} "
+                "(OpenCode session/project headers are unchanged.)"
+            ),
         }
 
     def clear_blacklist(self) -> dict:

@@ -765,7 +765,7 @@
         <div class="brand-title">
           OPENCODE UNLIMITED
           <span class="avatar-badge">made by cluWu</span>
-          <span class="tag ok" style="font-size:10px;font-weight:700;padding:2px 7px;">v2.4.1</span>
+          <span class="tag ok" style="font-size:10px;font-weight:700;padding:2px 7px;">v2.4.2</span>
         </div>
         <div class="brand-sub">Multi-egress control center • WARP IPv6 /64 • Tor circuits • Custom proxy pools • Clean endpoints</div>
       </div>
@@ -964,8 +964,8 @@
         🌐 Next Proxy Node
       </button>
       <button id="btnDeepReset" class="btn btn-warn"
-              data-tip-title="Deep Reset Identity"
-              data-tip-body="Clears transient client caches, resets the /64 blacklist and edge override, then rotates identity in the active lane. Chat sessions are preserved.">
+              data-tip-title="Deep Reset (Caches + Network Route)"
+              data-tip-body="Clears transient local OpenCode caches, resets the /64 blacklist and edge pin, then rotates the active network route. Chat sessions are preserved. It does not reset OpenCode session/project headers or hide your client from the server.">
         ⚡ Deep Reset
       </button>
       <button id="btnFixService" class="btn btn-cyan"
@@ -1066,7 +1066,7 @@
 
           <div class="ctrl-row"
                data-tip-title="Zen Guard (Quota Wall Auto-Rotator)"
-               data-tip-body="Tails opencode.log by byte offset. When a quota wall appears, it blacklists the current /64 (WARP) and rotates the active lane's identity automatically.">
+               data-tip-body="Tails opencode.log by byte offset. When a quota wall appears, it blacklists the current /64 (WARP) and rotates the active lane automatically. Every 2 automatic rotations it also runs a deep reset: clears transient local caches and resets the blacklist and edge pin.">
             <div class="ctrl-info">
               <div class="ctrl-title">Zen Guard <span id="guardTag" class="tag">...</span></div>
               <div class="ctrl-desc" id="descGuard">Detects quota walls in opencode.log &amp; rotates the active lane</div>
@@ -2125,9 +2125,9 @@
         ? "Clears transient OpenCode caches, resets blacklist/edge state, and switches to the next node in your custom proxy pool."
         : "Clears transient OpenCode caches, resets the /64 blacklist and edge pin, repairs WARP keys, and rotates your WARP IPv6 identity.";
     confirmDialog(
-      "Deep Reset Identity?",
-      `${actionText}\n\nYour OpenCode projects, chats, and sessions are preserved. Proceed?`,
-      () => runAction("btnDeepReset", () => api().deep_reset_identity(), "Resetting Identity...")
+      "Deep Reset (Caches + Network Route)?",
+      `${actionText}\n\nYour OpenCode projects, chats, and sessions are preserved. This does not reset OpenCode's session/project headers or hide your client from the server; every 2 automatic rotations also runs this reset. Proceed?`,
+      () => runAction("btnDeepReset", () => api().deep_reset_identity(), "Resetting Route...")
     );
   };
   $("btnFixService").onclick = () => runAction("btnFixService", () => api().fix_opencode_service(), "Unblocking Ports...");
