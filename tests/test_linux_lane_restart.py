@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -63,6 +64,47 @@ class ConsumeRestartMarkerTests(unittest.TestCase):
             p = Path(tmp) / "nope.json"
             self.assertIsNone(ll._consume_restart_marker(p, now_ms=NOW_MS))
 
+    def test_foreign_presser_pid_ignored_and_kept_for_supervisor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _marker(
+                tmp,
+                {"sessionID": "ses_foreign1", "ts": NOW_MS - 1000, "presserPid": 424242},
+            )
+            self.assertIsNone(
+                ll._consume_restart_marker(p, now_ms=NOW_MS, own_pid=777)
+            )
+            self.assertTrue(p.exists())
+
+    def test_own_presser_pid_consumed_by_supervisor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _marker(
+                tmp,
+                {"sessionID": "ses_ownpid12", "ts": NOW_MS - 1000, "presserPid": 777},
+            )
+            self.assertEqual(
+                ll._consume_restart_marker(p, now_ms=NOW_MS, own_pid=777),
+                "ses_ownpid12",
+            )
+            self.assertFalse(p.exists())
+
+    def test_no_presser_pid_still_consumed_by_supervisor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _marker(tmp, {"sessionID": "ses_nopid123", "ts": NOW_MS - 1000})
+            self.assertEqual(
+                ll._consume_restart_marker(p, now_ms=NOW_MS, own_pid=777),
+                "ses_nopid123",
+            )
+            self.assertFalse(p.exists())
+
+    def test_startup_consume_applies_foreign_presser_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _marker(
+                tmp,
+                {"sessionID": "ses_startup1", "ts": NOW_MS - 1000, "presserPid": 424242},
+            )
+            self.assertEqual(ll._consume_restart_marker(p, now_ms=NOW_MS), "ses_startup1")
+            self.assertFalse(p.exists())
+
     def test_future_timestamp_beyond_skew_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = _marker(tmp, {"sessionID": "ses_future", "ts": NOW_MS + 120_000})
@@ -109,8 +151,8 @@ class SuperviseTests(unittest.TestCase):
 
             real_consume = ll._consume_restart_marker
             try:
-                ll._consume_restart_marker = lambda path=None, now_ms=None, max_age_ms=30_000: (
-                    real_consume(marker, now_ms=NOW_MS)
+                ll._consume_restart_marker = lambda path=None, now_ms=None, max_age_ms=30_000, own_pid=None: (
+                    real_consume(marker, now_ms=NOW_MS, own_pid=own_pid)
                 )
                 rc = ll._supervise(["somedir"], fake_run)
             finally:
@@ -130,8 +172,8 @@ class SuperviseTests(unittest.TestCase):
             marker = Path(tmp) / "restart_request.json"
             real_consume = ll._consume_restart_marker
             try:
-                ll._consume_restart_marker = lambda path=None, now_ms=None, max_age_ms=30_000: (
-                    real_consume(marker, now_ms=NOW_MS)
+                ll._consume_restart_marker = lambda path=None, now_ms=None, max_age_ms=30_000, own_pid=None: (
+                    real_consume(marker, now_ms=NOW_MS, own_pid=own_pid)
                 )
                 rc = ll._supervise(["somedir"], fake_run)
             finally:
@@ -139,6 +181,39 @@ class SuperviseTests(unittest.TestCase):
 
         self.assertEqual(rc, 3)
         self.assertEqual(calls, [["somedir"]])
+
+    def test_foreign_marker_does_not_relaunch_this_supervisor(self):
+        calls: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "restart_request.json"
+
+            def fake_run(args):
+                calls.append(list(args))
+                marker.write_text(
+                    json.dumps(
+                        {
+                            "sessionID": "ses_otherwin1",
+                            "ts": NOW_MS,
+                            "presserPid": os.getpid() + 999999,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                return 5
+
+            real_consume = ll._consume_restart_marker
+            try:
+                ll._consume_restart_marker = lambda path=None, now_ms=None, max_age_ms=30_000, own_pid=None: (
+                    real_consume(marker, now_ms=NOW_MS, own_pid=own_pid)
+                )
+                rc = ll._supervise(["somedir"], fake_run)
+                kept = marker.exists()
+            finally:
+                ll._consume_restart_marker = real_consume
+
+        self.assertEqual(rc, 5)
+        self.assertEqual(calls, [["somedir"]])
+        self.assertTrue(kept)
 
 
 if __name__ == "__main__":

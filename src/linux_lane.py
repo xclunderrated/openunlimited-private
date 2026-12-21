@@ -96,11 +96,15 @@ def _consume_restart_marker(
     path: Path | None = None,
     now_ms: int | None = None,
     max_age_ms: int = 30_000,
+    own_pid: int | None = None,
 ) -> str | None:
     """Consume the one-shot Ctrl+E restart marker written by the plugin.
 
     Returns a session id (relaunch into it), "" (relaunch with --continue),
-    or None (no usable marker). The marker file is always deleted when read.
+    or None (no usable marker). The marker file is deleted when read, EXCEPT
+    when own_pid is given and the marker was pressed from a different shim
+    (close-all: only the pressing window's supervisor relaunches; other
+    supervisors leave the marker untouched and simply exit).
     """
     marker = Path(path) if path else _restart_marker_path()
     try:
@@ -109,16 +113,28 @@ def _consume_restart_marker(
         return None
     except OSError:
         return None
-    try:
-        marker.unlink(missing_ok=True)
-    except OSError:
-        pass
+    def _delete() -> None:
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     try:
         payload = json.loads(text)
     except (json.JSONDecodeError, ValueError):
+        _delete()
         return None
     if not isinstance(payload, dict):
+        _delete()
         return None
+    presser = payload.get("presserPid")
+    if (
+        own_pid is not None
+        and isinstance(presser, (int, float))
+        and int(presser) != own_pid
+    ):
+        return None
+    _delete()
     ts = payload.get("ts")
     if not isinstance(ts, (int, float)):
         return None
@@ -158,7 +174,7 @@ def _supervise(args: list[str], run_once) -> int:
     current = list(args)
     while True:
         rc = run_once(current)
-        marker = _consume_restart_marker()
+        marker = _consume_restart_marker(own_pid=os.getpid())
         if marker is None:
             return rc
         current = _apply_session(current, marker)
