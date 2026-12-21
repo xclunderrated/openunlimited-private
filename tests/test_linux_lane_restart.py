@@ -154,7 +154,7 @@ class SuperviseTests(unittest.TestCase):
                 ll._consume_restart_marker = lambda path=None, now_ms=None, max_age_ms=30_000, own_pid=None: (
                     real_consume(marker, now_ms=NOW_MS, own_pid=own_pid)
                 )
-                rc = ll._supervise(["somedir"], fake_run)
+                rc = ll._supervise(["somedir"], fake_run, wait_fn=lambda: True)
             finally:
                 ll._consume_restart_marker = real_consume
 
@@ -175,7 +175,7 @@ class SuperviseTests(unittest.TestCase):
                 ll._consume_restart_marker = lambda path=None, now_ms=None, max_age_ms=30_000, own_pid=None: (
                     real_consume(marker, now_ms=NOW_MS, own_pid=own_pid)
                 )
-                rc = ll._supervise(["somedir"], fake_run)
+                rc = ll._supervise(["somedir"], fake_run, wait_fn=lambda: True)
             finally:
                 ll._consume_restart_marker = real_consume
 
@@ -206,7 +206,7 @@ class SuperviseTests(unittest.TestCase):
                 ll._consume_restart_marker = lambda path=None, now_ms=None, max_age_ms=30_000, own_pid=None: (
                     real_consume(marker, now_ms=NOW_MS, own_pid=own_pid)
                 )
-                rc = ll._supervise(["somedir"], fake_run)
+                rc = ll._supervise(["somedir"], fake_run, wait_fn=lambda: True)
                 kept = marker.exists()
             finally:
                 ll._consume_restart_marker = real_consume
@@ -214,6 +214,58 @@ class SuperviseTests(unittest.TestCase):
         self.assertEqual(rc, 5)
         self.assertEqual(calls, [["somedir"]])
         self.assertTrue(kept)
+
+
+class WaitForFreshEgressTests(unittest.TestCase):
+    def test_polls_until_ready(self):
+        calls = {"n": 0}
+
+        def check():
+            calls["n"] += 1
+            return calls["n"] >= 3
+
+        self.assertTrue(
+            ll._wait_for_fresh_egress(check=check, timeout_s=5.0, interval_s=0.01)
+        )
+        self.assertEqual(calls["n"], 3)
+
+    def test_timeout_returns_false(self):
+        self.assertFalse(
+            ll._wait_for_fresh_egress(
+                check=lambda: False, timeout_s=0.2, interval_s=0.05
+            )
+        )
+
+    def test_supervise_waits_before_relaunch(self):
+        events: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "restart_request.json"
+
+            def fake_run(args):
+                events.append("run")
+                if events.count("run") == 1:
+                    marker.write_text(
+                        json.dumps({"sessionID": "ses_wait123", "ts": NOW_MS}),
+                        encoding="utf-8",
+                    )
+                    return 7
+                return 0
+
+            real_consume = ll._consume_restart_marker
+            try:
+                ll._consume_restart_marker = lambda path=None, now_ms=None, max_age_ms=30_000, own_pid=None: (
+                    real_consume(marker, now_ms=NOW_MS, own_pid=own_pid)
+                )
+                rc = ll._supervise(
+                    ["somedir"],
+                    fake_run,
+                    wait_fn=lambda: events.append("wait") or True,
+                )
+            finally:
+                ll._consume_restart_marker = real_consume
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ["run", "wait", "run"])
 
 
 if __name__ == "__main__":

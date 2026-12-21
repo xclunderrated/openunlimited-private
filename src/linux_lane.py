@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 from ouc_common import (
@@ -169,8 +170,55 @@ def _apply_session(args: list[str], session_id: str) -> list[str]:
     return out
 
 
-def _supervise(args: list[str], run_once) -> int:
+def _egress_ready() -> bool:
+    """True when the lane proxy can reach the internet (WARP connected)."""
+    try:
+        proxy = f"http://127.0.0.1:{SERVICE_PROXY_PORT}"
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
+        req = urllib.request.Request("https://api6.ipify.org")
+        with opener.open(req, timeout=5) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _wait_for_fresh_egress(check=None, timeout_s: float = 60.0, interval_s: float = 1.0) -> bool:
+    """Poll until the lane egress answers (post-hop WARP reconnect), or time out.
+
+    On a Ctrl+E restart the plugin spawns a WARP hop in the background; the
+    relaunch must not open OpenCode until the fresh egress is connected, or
+    the first requests hit the fail-closed proxy. Times out by opening anyway
+    (the keeper keeps repairing WARP in the background).
+    """
+    ready = check or _egress_ready
+    print(
+        "[opencode] restart requested — waiting for fresh WARP egress…",
+        file=sys.stderr,
+        flush=True,
+    )
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            if ready():
+                return True
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            print(
+                "[opencode] egress wait timed out — opening anyway "
+                "(keeper will keep repairing WARP)",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        time.sleep(interval_s)
+
+
+def _supervise(args: list[str], run_once, wait_fn=None) -> int:
     """Run opencode via run_once until it exits without a fresh restart marker."""
+    wait = wait_fn or _wait_for_fresh_egress
     current = list(args)
     while True:
         rc = run_once(current)
@@ -178,6 +226,7 @@ def _supervise(args: list[str], run_once) -> int:
         if marker is None:
             return rc
         current = _apply_session(current, marker)
+        wait()
 
 
 def _find_real_opencode() -> str | None:
@@ -205,6 +254,7 @@ def main() -> int:
     startup_marker = _consume_restart_marker()
     if startup_marker is not None:
         args = _apply_session(args, startup_marker)
+        _wait_for_fresh_egress()
 
     if not _ensure_proxy():
         print(
