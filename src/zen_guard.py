@@ -36,7 +36,9 @@ BLACKLIST_MAX = 200
 MAX_READ_BYTES = 50_000_000
 SELF_RESUME_SUPPRESS_SECONDS = 15.0
 AUTO_DEEP_RESET_EVERY = 2
-_SESSION_ID_RE = re.compile(r"""sessionID["']?\s*[:=]\s*["']?(ses_[A-Za-z0-9]+)""")
+_SESSION_ID_RE = re.compile(
+    r"""(?:sessionID|session\.id)["']?\s*[:=]\s*["']?(ses_[A-Za-z0-9]+)"""
+)
 
 
 def _default_state(offset: int = 0) -> dict:
@@ -171,6 +173,7 @@ def _maybe_auto_deep_reset(state: dict) -> bool:
         cleared = clear_transient_opencode_caches()
     except Exception as exc:
         append_log(GUARD_LOG_FILE, f"auto deep reset cache cleanup note: {exc}")
+    _clear_stored_limit_errors()
 
     try:
         LANE_DIR.mkdir(parents=True, exist_ok=True)
@@ -221,6 +224,25 @@ def _maybe_auto_deep_reset(state: dict) -> bool:
         f"(caches: {', '.join(cleared) or 'clean'}; blacklist and edge pin reset)",
     )
     return True
+
+
+def _clear_stored_limit_errors() -> int:
+    """Strip stale provider.free-limit error records from OpenCode's SQLite DB."""
+    try:
+        from opencode_db import strip_free_limit_errors
+        res = strip_free_limit_errors()
+        n = int(res.get("cleared", 0) or 0) + int(res.get("deleted", 0) or 0)
+        if res.get("error"):
+            append_log(GUARD_LOG_FILE, f"stored free-limit cleanup note: {res['error']}")
+        elif n:
+            append_log(
+                GUARD_LOG_FILE,
+                f"cleared {n} stored free-limit error record(s) from opencode.db",
+            )
+        return n
+    except Exception as exc:
+        append_log(GUARD_LOG_FILE, f"stored free-limit cleanup error: {exc}")
+        return 0
 
 
 def _dispatch_auto_resume(session_id: str = "") -> None:
@@ -297,10 +319,29 @@ def _read_new_log_bytes(state: dict) -> bool:
                 "rate_limit_exceeded",
                 "429 too many requests",
                 "free-tier usage limit",
+                "free tier usage limit",
+                "provider.free-limit",
+                "provider.free_limit",
+                "free-limit",
+                # Specific UI/API wording; avoid bare "free messages" so normal
+                # conversation/tool text in logs cannot trigger false rotations.
+                "used today's free messages",
+                "used todays free messages",
+                "used today\u2019s free messages",
+                "today's free messages",
+                "todays free messages",
+                "today\u2019s free messages",
+                "free message limit",
+                "daily free messages",
             )
             wall_sessions: list[str] = []
             for line in chunk.splitlines():
                 line_lower = line.lower()
+                # Permission-evaluation log lines echo arbitrary shell commands
+                # (which may mention "free-limit" while grepping logs); they are
+                # never provider errors and must not trigger a rotation.
+                if "evaluated permission" in line_lower:
+                    continue
                 if not any(p in line_lower for p in wall_patterns):
                     continue
                 wall = True
@@ -350,6 +391,10 @@ def _mark_failed_attempt(state: dict, now: float) -> int:
 
 def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
     now = time.time()
+
+    # A stored limit error can keep the UI banner stuck even after the network
+    # identity rotates; strip those records as soon as a wall triggers.
+    _clear_stored_limit_errors()
 
     # Detect active egress mode and scope.
     mode = "warp"
@@ -424,6 +469,8 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         return
 
     # 3. WARP / Clean Endpoint mode: verify WARP health before rotating its /64
+    if not warp_bin or not Path(warp_bin).is_file():
+        warp_bin = find_warp_cli()
     if not warp_bin:
         cd = _mark_failed_attempt(state, now)
         append_log(GUARD_LOG_FILE, f"wall detected but warp-cli is not installed for WARP rotation (retry in {cd}s)")
@@ -518,10 +565,22 @@ def main() -> int:
         GUARD_LOG_FILE,
         f"guard up (poll {POLL_SECONDS}s, cooldown {COOLDOWN_SECONDS}s, warp={'found' if warp_bin else 'none'})",
     )
+    # Clean any stale stored free-limit errors left from before this start.
+    _clear_stored_limit_errors()
 
     while True:
         time.sleep(POLL_SECONDS)
         try:
+            # Re-detect warp-cli if it was uninstalled/reinstalled while the
+            # guard was already running (do not stay stuck with warp=none).
+            if not warp_bin or not Path(warp_bin).is_file():
+                fresh_warp = find_warp_cli()
+                if fresh_warp != warp_bin:
+                    warp_bin = fresh_warp
+                    append_log(
+                        GUARD_LOG_FILE,
+                        f"warp-cli re-detected: {warp_bin or 'not found'}",
+                    )
             with state_file_lock():
                 _reload_shared_fields(state)
                 wall = _read_new_log_bytes(state)

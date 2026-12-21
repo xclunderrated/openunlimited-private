@@ -97,11 +97,18 @@ def _query_session_db(where: str, params: tuple = ()) -> tuple[str, str, str] | 
         # Read-only connection: never lock or modify the live OpenCode database.
         conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=3.0)
         cur = conn.cursor()
-        cur.execute(
-            f"SELECT id, directory, title FROM session_v2 {where} LIMIT 1",
-            params,
-        )
-        row = cur.fetchone()
+        row = None
+        for table in ("session_v2", "session"):
+            try:
+                cur.execute(
+                    f"SELECT id, directory, title FROM {table} {where} LIMIT 1",
+                    params,
+                )
+                row = cur.fetchone()
+                if row:
+                    break
+            except sqlite3.Error:
+                continue
         if row and row[0]:
             return str(row[0]), str(row[1] or ""), str(row[2] or "")
     except Exception:
@@ -547,26 +554,52 @@ def resume_goal_if_needed(service: dict, session_id: str) -> str:
 
 def _find_running_resume(session_id: str = "") -> int | None:
     """Return PID of an already-running CLI resume process, if any."""
+    target = (session_id or "").lower()
+
+    def _matches(pid: int, name: str, raw_args: list) -> bool:
+        if pid == os.getpid():
+            return False
+        if "opencode" not in name and "bun" not in name and "node" not in name:
+            return False
+        args = [str(a).lower() for a in raw_args]
+        if "run" not in args or "continue" not in args:
+            return False
+        joined = " ".join(args)
+        if target and target in joined and ("--session" in args or "-s" in args):
+            return True
+        return "--continue" in args or "-c" in args
+
     try:
         import psutil
-        target = (session_id or "").lower()
         for proc in psutil.process_iter(["pid", "name", "cmdline"]):
-            if proc.info["pid"] == os.getpid():
-                continue
-            name = (proc.info.get("name") or "").lower()
-            if "opencode" not in name and "bun" not in name and "node" not in name:
-                continue
-            raw_args = proc.info.get("cmdline") or []
-            args = [str(a).lower() for a in raw_args]
-            if "run" not in args or "continue" not in args:
-                continue
-            joined = " ".join(args)
-            if target and target in joined and ("--session" in args or "-s" in args):
+            if _matches(
+                int(proc.info["pid"]),
+                (proc.info.get("name") or "").lower(),
+                proc.info.get("cmdline") or [],
+            ):
                 return int(proc.info["pid"])
-            if "--continue" in args or "-c" in args:
-                return int(proc.info["pid"])
+        return None
     except Exception:
         pass
+
+    if os.name != "nt":
+        try:
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                pid = int(entry.name)
+                try:
+                    cmdline = (entry / "cmdline").read_bytes().split(b"\0")
+                    raw_args = [a.decode("utf-8", errors="ignore") for a in cmdline if a]
+                    if not raw_args:
+                        continue
+                    name = Path(raw_args[0]).name.lower()
+                    if _matches(pid, name, raw_args):
+                        return pid
+                except Exception:
+                    continue
+        except Exception:
+            pass
     return None
 
 
@@ -782,18 +815,21 @@ def resume_active_session(preferred_session_id: str = "") -> tuple[bool, str]:
         cmd = [oc, "run", "--session", sess_id, "continue"]
         cwd = directory if (directory and os.path.isdir(directory)) else None
         try:
-            CREATE_NO_WINDOW = 0x08000000
-            DETACHED_PROCESS = 0x00000008
-            proc = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                env=_proxy_env(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS,
-                close_fds=True,
-            )
+            popen_kwargs: dict = {
+                "cwd": cwd,
+                "env": _proxy_env(),
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "close_fds": True,
+            }
+            if os.name == "nt":
+                CREATE_NO_WINDOW = 0x08000000
+                DETACHED_PROCESS = 0x00000008
+                popen_kwargs["creationflags"] = CREATE_NO_WINDOW | DETACHED_PROCESS
+            else:
+                popen_kwargs["start_new_session"] = True
+            proc = subprocess.Popen(cmd, **popen_kwargs)
             _record_dispatch("cli", sess_id, proc.pid)
             return True, f"dispatched proxied CLI resume to session {sess_id[:8]}... ({title or 'active'})"
         except Exception as exc:

@@ -12,6 +12,7 @@ import time
 import urllib.parse
 
 from ouc_common import (
+    IS_WINDOWS,
     LANE_DIR,
     ensure_dirs,
     fetch_opencode_aaaa_pool,
@@ -99,6 +100,12 @@ class _WarpState:
         """Refresh edge override / reroll state immediately without waiting for traffic."""
         with self._lock:
             self._apply_edge_controls()
+
+    def get_edge(self) -> str:
+        """Return the currently pinned opencode.ai edge without requiring a local WARP adapter."""
+        with self._lock:
+            self._apply_edge_controls()
+            return self._edge
 
     def get(self, wait_if_rotating: bool = True) -> tuple[str | None, str]:
         deadline = time.monotonic() + (18.0 if wait_if_rotating else 0.0)
@@ -220,10 +227,20 @@ def _open_warp_direct(
 
     # 1. Isolated (App-Only) mode: tunnel via WARP's local SOCKS5 proxy (port 40000).
     if scope == "isolated":
+        pinned_edge = ""
+        if is_opencode_host:
+            try:
+                pinned_edge = warp_state.get_edge() or ""
+            except Exception:
+                pinned_edge = ""
+
         def _connect_isolated() -> socket.socket:
             from tor_manager import open_socks5_tunnel
+            # Pin opencode.ai to the selected Cloudflare edge while still
+            # egressing through WARP's app-only SOCKS5 tunnel.
+            dest = pinned_edge if pinned_edge and ":" in pinned_edge else clean_host
             return open_socks5_tunnel(
-                clean_host, port, socks_host="127.0.0.1", socks_port=40000, timeout=6.0
+                dest, port, socks_host="127.0.0.1", socks_port=40000, timeout=6.0
             )
 
         try:
@@ -236,13 +253,18 @@ def _open_warp_direct(
             from warp_keeper import ensure_connected
             if ensure_connected():
                 try:
+                    if is_opencode_host:
+                        try:
+                            pinned_edge = warp_state.get_edge() or pinned_edge
+                        except Exception:
+                            pass
                     return _connect_isolated()
                 except Exception:
                     pass
         except Exception:
             pass
 
-        if is_strict:
+        if is_strict or (is_opencode_host and not IS_WINDOWS and os.environ.get("OUC_ALLOW_DIRECT") != "1"):
             raise ConnectionRefusedError(
                 "Cloudflare WARP isolated proxy unavailable (fail-closed strict mode)"
             )

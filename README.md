@@ -6,6 +6,38 @@ Only OpenCode uses the WARP connection in **App Only (Isolated)** mode, so games
 
 ---
 
+## Linux (Arch, Debian/Ubuntu, Fedora)
+
+The Linux port runs the same WARP App Only (Isolated) behavior through user systemd services — no root keeper daemon needed.
+
+```bash
+git clone https://github.com/xclunderrated/openunlimited
+cd openunlimited
+bash install.sh
+```
+
+Then **restart any opencode window that was already open** and keep using `opencode` normally.
+
+What `install.sh` sets up:
+
+- **Cloudflare WARP** in isolated proxy mode (MASQUE, SOCKS5 on `127.0.0.1:40000`), with passwordless `warp-cli` for the user services via `/etc/sudoers.d/opencode-unlimited`.
+- **`opencode-unlimited-keeper`** (user service): keeps WARP healthy and serves the local lane proxy on `127.0.0.1:41987`, pinning `opencode.ai` to a rotating Cloudflare edge.
+- **`opencode-unlimited-guard`** (user service): watches the OpenCode log for quota walls (including "You've used today's free messages."), rotates the WARP identity, rerolls the edge, clears stale `provider.free-limit` error records from `opencode.db`, and deep-resets caches. Auto-resume is **off by default** on Linux (enable with `echo 1 > ~/.local/share/opencode-unlimited/lane/auto_resume.flag`, disable with `echo 0 > ...`).
+- **`~/.local/bin/opencode`** shim: launches the real binary through the lane proxy with a fresh machine-id inside a private mount namespace.
+
+Helpers:
+
+```bash
+opencode-unlimited-doctor   # health check (services, WARP, lane egress, guard state)
+opencode-unlimited-hop      # manual WARP identity rotation + stored free-limit error cleanup
+opencode-unlimited-clear    # strip stuck provider.free-limit errors from opencode.db
+bash uninstall.sh           # clean removal (opencode + sessions untouched)
+```
+
+Logs live in `~/.local/share/opencode-unlimited/{keeper,guard}/`.
+
+---
+
 ## Install
 
 **Use the online installer: [OpencodeUnlimited-Setup.exe](https://github.com/xclunderrated/openunlimited/raw/main/dist/OpencodeUnlimited-Setup.exe)**

@@ -25,44 +25,64 @@ echo "  Opencode Unlimited — doctor"
 echo "  ============================="
 echo ""
 
-# ---- keeper (root service)
-systemctl is-active ${BRAND}-keeper >/dev/null 2>&1 \
-  && ok "keeper service (root)" \
-  || bad "keeper down — sudo systemctl restart ${BRAND}-keeper"
-
-# ---- warp tunnel
-ST=$(wo status | head -1)
-echo "$ST" | grep -q Connected \
-  && ok "warp tunnel: connected" \
-  || bad "warp not connected — sudo systemctl restart ${BRAND}-keeper"
-
-# ---- kill-switch chains (exact read-only commands — they're in the
-# sudoers entry the installer wrote, so this works without blanket sudo)
-sudo -n /usr/sbin/iptables  -nL OUC_LEAKGUARD >/dev/null 2>&1 \
-  && ok "kill-switch v4 installed" \
-  || bad "kill-switch v4 gone — keeper reinstalls it every 45s, or restart it"
-sudo -n /usr/sbin/ip6tables -nL OUC_LEAKGUARD >/dev/null 2>&1 \
-  && ok "kill-switch v6 installed" \
-  || bad "kill-switch v6 gone — keeper reinstalls it every 45s, or restart it"
-
-# ---- egress actually through warp?
-V6=$(timeout 12 curl -s -m 10 https://api64.ipify.org 2>/dev/null)
-if [ -n "$V6" ]; then
-  FIRST=$(echo "$V6" | cut -d: -f1-4)
-  # warp hands out both 2606:4700:: (cloudflare) and 2a09:bac5:: (client
-  # range). your own v6 would be your ISP's — that's the leak case.
-  case "$V6" in
-    2606:*|2a09:*) ok "egress is cloudflare (warp): ${FIRST}::/64" ;;
-    *) bad "egress is NOT warp ($V6) — tunnel is lying, restart keeper" ;;
-  esac
-else
-  bad "no egress at all — tunnel down + kill-switch doing its job. restart keeper"
-fi
+# ---- keeper (user service)
+systemctl --user is-active --quiet ${BRAND}-keeper \
+  && ok "keeper service (user)" \
+  || bad "keeper down — systemctl --user restart ${BRAND}-keeper"
 
 # ---- guard (user service)
-systemctl --user is-active ${BRAND}-guard >/dev/null 2>&1 \
+systemctl --user is-active --quiet ${BRAND}-guard \
   && ok "zen-guard service (user)" \
-  || bad "zen-guard down — systemctl --user start ${BRAND}-guard"
+  || bad "zen-guard down — systemctl --user restart ${BRAND}-guard"
+
+# ---- warp tunnel
+SOCKS_OK=0
+if python3 - <<'PY' 2>/dev/null
+import socket, sys
+with socket.create_connection(("127.0.0.1", 40000), 1.2) as s:
+    s.sendall(b"\x05\x01\x00")
+    sys.exit(0 if s.recv(2) == b"\x05\x00" else 1)
+PY
+then SOCKS_OK=1; fi
+
+if [ -n "$WARP" ]; then
+  ST=$(wo status | head -1)
+  if echo "$ST" | grep -q Connected; then
+    ok "warp tunnel: connected ($ST)"
+  elif [ "$SOCKS_OK" = 1 ]; then
+    ok "warp tunnel: connected (isolated SOCKS5 active; status unreadable in this shell)"
+  else
+    bad "warp not connected — keeper repairs automatically; try: ${BRAND}-hop"
+  fi
+else
+  bad "warp-cli not found — re-run install.sh"
+fi
+
+# ---- local lane proxy (:41987)
+if python3 -c "import socket; socket.create_connection(('127.0.0.1',41987),1).close()" 2>/dev/null; then
+  ok "lane proxy listening on 127.0.0.1:41987"
+else
+  bad "lane proxy 41987 down — systemctl --user restart ${BRAND}-keeper"
+fi
+
+# ---- warp isolated SOCKS5 (:40000)
+if [ "$SOCKS_OK" = 1 ]; then
+  ok "warp isolated SOCKS5 proxy: active on 127.0.0.1:40000"
+else
+  bad "warp SOCKS5 :40000 not responding — keeper auto-heals on next tick"
+fi
+
+# ---- egress actually through warp?
+V6=$(timeout 15 curl -s -m 12 -x http://127.0.0.1:41987 https://api6.ipify.org 2>/dev/null)
+if [ -n "$V6" ]; then
+  FIRST=$(echo "$V6" | cut -d: -f1-4)
+  case "$V6" in
+    2606:*|2a09:*) ok "lane egress is cloudflare (warp): ${FIRST}::/64" ;;
+    *) bad "lane egress is NOT warp ($V6) — check WARP mode/registration" ;;
+  esac
+else
+  bad "no egress through lane proxy — restart keeper and check its log"
+fi
 
 # ---- guard state
 if [ -f "$DEST/guard/state.json" ]; then
@@ -70,19 +90,48 @@ if [ -f "$DEST/guard/state.json" ]; then
 import json,sys
 try:
     d=json.load(open(sys.argv[1]))
-    print(f"    rotations so far: {d.get('hops',0)} · blacklisted /64s: {len([x for x in d.get('blacklist',[]) if x])}")
+    print(f"    rotations so far: {d.get('hops',0)} · blacklisted /64s: {len([x for x in d.get('blacklist',[]) if x])} · auto deep resets: {d.get('auto_deep_resets',0)}")
+    if d.get('current'):
+        print(f"    current /64: {d.get('current')}")
 except Exception as e:
     print(f"    guard state unreadable: {e}")
 PY
 fi
 
-# ---- TUI shim
-if [ -f "$HOME/.local/bin/opencode" ] && grep -q "zen-lane" "$HOME/.local/bin/opencode" 2>/dev/null; then
-  ok "opencode entry → lane"
+# ---- stored free-limit errors in opencode.db
+if [ -f "$DEST/src/opencode_db.py" ]; then
+  ERRS=$(PYTHONPATH="$DEST/src" python3 -c 'from opencode_db import strip_free_limit_errors; r=strip_free_limit_errors(dry_run=True); print(r.get("cleared",0)+r.get("deleted",0))' 2>/dev/null || echo "?")
+  case "$ERRS" in
+    0) ok "stored free-limit errors in opencode.db: none" ;;
+    ?|"") warn "could not inspect opencode.db for stored free-limit errors" ;;
+    *) warn "stored free-limit errors in opencode.db: $ERRS — run ${BRAND}-clear" ;;
+  esac
+fi
+
+# ---- pinned edge
+if [ -f "$DEST/lane/last_edge.txt" ]; then
+  ok "pinned opencode edge: $(tr -d '[:space:]' < "$DEST/lane/last_edge.txt")"
+fi
+
+# ---- auto-resume (opt-in)
+AR="0"
+if [ -f "$DEST/lane/auto_resume.flag" ]; then
+  AR="$(tr -d '[:space:]' < "$DEST/lane/auto_resume.flag")"
+fi
+if [ "$AR" = "1" ]; then
+  ok "auto-resume: enabled (CLI 'continue' after rotation)"
 else
-  warn "opencode entry doesn't point at the lane — reinstall or check ~/.local/bin/opencode"
+  ok "auto-resume: disabled (manual resume only)"
+fi
+
+# ---- lane shim
+if [ -f "$HOME/.local/bin/opencode" ] && grep -q "linux_lane" "$HOME/.local/bin/opencode" 2>/dev/null; then
+  ok "opencode entry → WARP lane"
+else
+  warn "opencode entry doesn't point at the lane — re-run install.sh"
 fi
 
 echo ""
+echo "  logs: $DEST/guard/guard.log · $DEST/keeper/keeper.log"
 echo "  all good = work. something red = run the command next to it."
 echo ""

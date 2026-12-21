@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
 
 from ouc_common import (
+    IS_WINDOWS,
     KEEPER_DIR,
     KEEPER_LOG_FILE,
     SERVICE_PROXY_PORT,
@@ -77,19 +79,95 @@ def _wait_ready(warp_bin: str, scope: str, seconds: float) -> bool:
         time.sleep(0.8)
 
 
-def _ensure_warp_service() -> None:
-    """Make sure the Windows WARP service is running when possible."""
+_LAST_SERVICE_START_ATTEMPT = 0.0
+
+
+def _linux_daemon_unreachable(out: str, rc: int) -> bool:
+    """True when warp-cli failed because warp-svc is not running/reachable."""
+    low = (out or "").lower()
+    if "unable to connect to the cloudflarewarp daemon" in low:
+        return True
+    if "daemon is not running" in low or "connection refused" in low:
+        return True
+    if "status update:" in low or "network:" in low:
+        return False
+    return rc != 0
+
+
+def _linux_start_warp_service() -> bool:
+    """Ask systemd (through the sudoers NOPASSWD rule) to start warp-svc."""
+    global _LAST_SERVICE_START_ATTEMPT
+    now = time.time()
+    if now - _LAST_SERVICE_START_ATTEMPT < 12.0:
+        return False
+    _LAST_SERVICE_START_ATTEMPT = now
+
+    systemctl = "/usr/bin/systemctl" if os.path.exists("/usr/bin/systemctl") else shutil.which("systemctl")
+    if not systemctl:
+        return False
+    if os.geteuid() == 0:
+        cmd = [systemctl, "start", "warp-svc.service"]
+    else:
+        sudo = shutil.which("sudo")
+        if not sudo:
+            return False
+        cmd = [sudo, "-n", systemctl, "start", "warp-svc.service"]
+    try:
+        res = run_hidden(cmd, timeout=20.0)
+        out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+        if res.returncode == 0:
+            append_log(KEEPER_LOG_FILE, "warp-svc.service started automatically")
+            return True
+        append_log(
+            KEEPER_LOG_FILE,
+            f"warp-svc.service auto-start failed: {out[:180]}",
+        )
+    except Exception as exc:
+        append_log(KEEPER_LOG_FILE, f"warp-svc.service auto-start error: {exc}")
+    return False
+
+
+def _ensure_warp_service() -> bool:
+    """Make sure the WARP daemon is running when possible.
+
+    Returns True only on Linux when this call actually brought warp-svc back
+    (so the caller can clear any repair backoff and repair immediately).
+    """
+    if not IS_WINDOWS:
+        exe = find_warp_cli()
+        if not exe:
+            return False
+        try:
+            rc, out = run_warp(["status"], warp_bin=exe, timeout=5.0)
+        except Exception:
+            rc, out = 1, ""
+        if not _linux_daemon_unreachable(out, rc):
+            return False
+        if not _linux_start_warp_service():
+            return False
+        # Wait for the daemon socket to accept commands again.
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            try:
+                rc2, out2 = run_warp(["status"], warp_bin=exe, timeout=5.0)
+            except Exception:
+                rc2, out2 = 1, ""
+            if not _linux_daemon_unreachable(out2, rc2):
+                return True
+            time.sleep(0.8)
+        return False
     try:
         res = run_hidden(["sc.exe", "query", WARP_SERVICE_NAME], timeout=5.0)
         out = (res.stdout or "") + ("\n" + res.stderr if res.stderr else "")
         # Service state code 4 = RUNNING (language independent).
         if res.returncode == 0 and re.search(r"STATE\s*:\s*4\b", out, re.IGNORECASE):
-            return
+            return False
         if res.returncode == 0 or "STOPPED" in out.upper():
             run_hidden(["sc.exe", "start", WARP_SERVICE_NAME], timeout=10.0)
             time.sleep(1.0)
     except Exception:
         pass
+    return False
 
 
 def _load_repair_state() -> dict:
@@ -109,6 +187,26 @@ def _save_repair_state(state: dict) -> None:
             write_json_atomic(REPAIR_STATE_FILE, state)
     except Exception:
         pass
+
+
+def _clear_repair_backoff(scope: str) -> None:
+    """Reset failure backoff after the WARP daemon/service was brought back."""
+    st = _load_repair_state()
+    if str(st.get("scope", "")) != scope:
+        return
+    try:
+        if int(st.get("failures", 0) or 0) == 0 and float(st.get("next_attempt_ts", 0) or 0) == 0.0:
+            return
+    except Exception:
+        pass
+    _save_repair_state(
+        {
+            "scope": scope,
+            "failures": 0,
+            "next_attempt_ts": 0,
+            "last_success": time.time(),
+        }
+    )
 
 
 def _backoff_remaining(scope: str) -> float:
@@ -244,6 +342,20 @@ def ensure_connected(warp_bin: str | None = None, force: bool = False) -> bool:
         _record_success(scope)
         return True
 
+    # Check/restart the WARP daemon BEFORE honoring backoff: if warp-svc was
+    # stopped or the package was reinstalled, a stale backoff must not keep
+    # the lane fail-closed for minutes after the daemon is available again.
+    service_started = False
+    try:
+        service_started = bool(_ensure_warp_service())
+    except Exception:
+        service_started = False
+    if service_started:
+        _clear_repair_backoff(scope)
+        if _ready(warp_bin, scope):
+            _record_success(scope)
+            return True
+
     if not force and _backoff_remaining(scope) > 0:
         return False
 
@@ -256,7 +368,12 @@ def ensure_connected(warp_bin: str | None = None, force: bool = False) -> bool:
             return True
         if not force and _backoff_remaining(scope) > 0:
             return False
-        _ensure_warp_service()
+        if not service_started:
+            try:
+                if _ensure_warp_service():
+                    _clear_repair_backoff(scope)
+            except Exception:
+                pass
         ok = _repair_scope(warp_bin, scope)
         if ok:
             _record_success(scope)
@@ -310,7 +427,12 @@ def main() -> int:
         startup_mode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
     except Exception:
         pass
-    if startup_mode in ("warp", "clean") and not warp_bin and not is_keeper_paused():
+    if (
+        startup_mode in ("warp", "clean")
+        and IS_WINDOWS
+        and not warp_bin
+        and not is_keeper_paused()
+    ):
         ok, detail = ensure_warp_client(force=False)
         warp_bin = find_warp_cli()
         append_log(
@@ -342,7 +464,8 @@ def main() -> int:
                 if not warp_bin or not os.path.isfile(warp_bin):
                     warp_bin = find_warp_cli()
                 if (
-                    not warp_bin
+                    IS_WINDOWS
+                    and not warp_bin
                     and not is_keeper_paused()
                     and (time.time() - last_auto_install_check) >= 300.0
                 ):
@@ -357,7 +480,7 @@ def main() -> int:
                         append_log(KEEPER_LOG_FILE, f"WARP auto-install: {detail}")
                 if warp_bin and not is_keeper_paused():
                     ensure_connected(warp_bin, force=first_tick)
-                    if is_admin() and (
+                    if IS_WINDOWS and is_admin() and (
                         os.environ.get("OUC_FIREWALL_KILLSWITCH") == "1"
                         or is_killswitch_installed()
                     ):

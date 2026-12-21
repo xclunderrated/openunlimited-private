@@ -1,4 +1,4 @@
-"""Shared paths, process helpers, WARP controls, and IPv6 utilities for Windows."""
+"""Shared paths, process helpers, WARP controls, and IPv6 utilities."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -17,9 +18,14 @@ from typing import Iterator
 
 BRAND = "opencode-unlimited"
 CREATE_NO_WINDOW = 0x08000000
+IS_WINDOWS = os.name == "nt"
 
-LOCAL_APPDATA = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-DEST_DIR = LOCAL_APPDATA / BRAND
+if IS_WINDOWS:
+    LOCAL_APPDATA = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    DEST_DIR = LOCAL_APPDATA / BRAND
+else:
+    LOCAL_APPDATA = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    DEST_DIR = LOCAL_APPDATA / BRAND
 SCRIPTS_DIR = DEST_DIR / "scripts"
 BIN_DIR = DEST_DIR / "bin"
 GUARD_DIR = DEST_DIR / "guard"
@@ -30,17 +36,23 @@ PAUSE_FILE = DEST_DIR / "keeper.pause"
 GUARD_STATE_FILE = GUARD_DIR / "state.json"
 GUARD_LOG_FILE = GUARD_DIR / "guard.log"
 KEEPER_LOG_FILE = KEEPER_DIR / "keeper.log"
-OPENCODE_LOG_FILE = Path.home() / ".local" / "share" / "opencode" / "log" / "opencode.log"
+OPENCODE_LOG_FILE = Path(
+    os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
+) / "opencode" / "log" / "opencode.log"
 
 TASK_KEEPER = "OpencodeUnlimited-Keeper"
 TASK_GUARD = "OpencodeUnlimited-Guard"
 FW_RULE_PREFIX = "OUC_LEAKGUARD_"
 SERVICE_PROXY_PORT = int(os.environ.get("OUC_SERVICE_PROXY_PORT", "41987"))
+WARP_PROXY_PORT = 40000
 
 _WARP_CANDIDATES = (
     Path(r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe"),
     Path(r"C:\Program Files (x86)\Cloudflare\Cloudflare WARP\warp-cli.exe"),
     LOCAL_APPDATA / "Cloudflare" / "Cloudflare WARP" / "warp-cli.exe",
+    Path("/usr/bin/warp-cli"),
+    Path("/usr/local/bin/warp-cli"),
+    Path("/bin/warp-cli"),
 )
 
 _OPENCODE_CANDIDATES = (
@@ -51,7 +63,16 @@ _OPENCODE_CANDIDATES = (
     LOCAL_APPDATA / "opencode" / "opencode.exe",
     Path.home() / ".bun" / "bin" / "opencode.exe",
     Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "npm" / "opencode.cmd",
+    Path("/usr/bin/opencode"),
+    Path("/usr/local/bin/opencode"),
+    Path("/bin/opencode"),
+    Path.home() / ".opencode" / "bin" / "opencode",
+    Path.home() / ".bun" / "bin" / "opencode",
+    Path.home() / ".local" / "bin" / "opencode",
 )
+
+_LINUX_LOCK_DIR = DEST_DIR / ".locks"
+_HELD_LOCKS: set[int] = set()
 
 _FALLBACK_OPENCODE_AAAA = (
     "2606:4700::6810:7f60",
@@ -116,18 +137,19 @@ def run_hidden(
     args: list[str],
     timeout: float = 15.0,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a subprocess without spawning a visible Windows console window."""
-    return subprocess.run(
-        args,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        creationflags=CREATE_NO_WINDOW,
-    )
+    """Run a subprocess without spawning a visible console window on Windows."""
+    kwargs: dict = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+    }
+    if IS_WINDOWS:
+        kwargs["creationflags"] = CREATE_NO_WINDOW
+    return subprocess.run(args, **kwargs)
 
 
 def find_warp_cli() -> str | None:
-    """Locate Cloudflare warp-cli.exe."""
+    """Locate the Cloudflare warp-cli binary."""
     env_bin = os.environ.get("OUC_WARP_BIN", "").strip()
     if env_bin and Path(env_bin).is_file():
         return env_bin
@@ -138,6 +160,22 @@ def find_warp_cli() -> str | None:
         if candidate.is_file():
             return str(candidate)
     return None
+
+
+def _is_wrapper_script(path: Path) -> bool:
+    """Return True when path is a shell/python lane shim for opencode."""
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb") as fh:
+            head = fh.read(4096)
+        if not head.startswith(b"#!"):
+            return False
+        text = head.decode("utf-8", errors="ignore")
+        markers = ("zen-lane", "linux_lane", "OUC_REAL_BIN", BRAND)
+        return any(marker in text for marker in markers)
+    except Exception:
+        return False
 
 
 def find_opencode_cli() -> str | None:
@@ -153,7 +191,11 @@ def find_opencode_cli() -> str | None:
             try:
                 name = (p.info["name"] or "").lower()
                 exe = p.info["exe"] or ""
-                if ("opencode-cli" in name or name == "opencode.exe") and BRAND not in exe.lower():
+                if (
+                    ("opencode-cli" in name or name in ("opencode.exe", "opencode"))
+                    and BRAND not in exe.lower()
+                    and not _is_wrapper_script(Path(exe))
+                ):
                     if Path(exe).is_file():
                         return str(exe)
             except Exception:
@@ -161,9 +203,9 @@ def find_opencode_cli() -> str | None:
     except Exception:
         pass
 
-    # 2. Check standard candidate paths
+    # 2. Check standard candidate paths (skip lane wrappers anywhere).
     for candidate in _OPENCODE_CANDIDATES:
-        if candidate.is_file():
+        if candidate.is_file() and not _is_wrapper_script(candidate):
             return str(candidate)
 
     # 3. Check AppData Roaming CLI versions
@@ -181,6 +223,8 @@ def find_opencode_cli() -> str | None:
             continue
         low = found.lower()
         if BRAND in low or "opencode-infinite" in low:
+            continue
+        if _is_wrapper_script(Path(found)):
             continue
         return found
     return None
@@ -261,18 +305,34 @@ def find_opencode_desktop() -> str | None:
     return None
 
 
+def _warp_command_prefix(exe: str) -> list[str]:
+    """Return the privilege prefix needed to invoke warp-cli on this platform."""
+    if IS_WINDOWS:
+        return []
+    try:
+        if os.geteuid() == 0 or os.environ.get("OUC_WARP_NO_SUDO") == "1":
+            return []
+    except Exception:
+        return []
+    sudo = shutil.which("sudo")
+    if not sudo:
+        return []
+    return [sudo, "-n"]
+
+
 def run_warp(
     args: list[str],
     warp_bin: str | None = None,
     timeout: float = 15.0,
 ) -> tuple[int, str]:
-    """Invoke warp-cli.exe, probing --accept-tos first then falling back."""
+    """Invoke warp-cli, probing --accept-tos first then falling back."""
     exe = warp_bin or find_warp_cli()
     if not exe:
-        return 1, "warp-cli.exe not found"
+        return 1, "warp-cli not found"
 
+    prefix = _warp_command_prefix(exe)
     last_out = ""
-    attempts = ([exe, "--accept-tos", *args], [exe, *args])
+    attempts = ([*prefix, exe, "--accept-tos", *args], [*prefix, exe, *args])
     for idx, attempt in enumerate(attempts):
         try:
             res = run_hidden(attempt, timeout=timeout)
@@ -520,28 +580,33 @@ def is_cloudflare_v6(addr: str) -> bool:
 
 
 def get_warp_local_v6() -> str | None:
-    """Return the active CloudflareWARP adapter global IPv6 address, or None."""
-    try:
-        res = run_hidden(
-            ["netsh", "interface", "ipv6", "show", "addresses", "CloudflareWARP"],
-            timeout=5.0,
-        )
-        if res.returncode == 0:
+    """Return the active WARP interface global IPv6 address, or None."""
+    commands: list[list[str]] = []
+    if IS_WINDOWS:
+        commands.append(["netsh", "interface", "ipv6", "show", "addresses", "CloudflareWARP"])
+    else:
+        ip_bin = shutil.which("ip")
+        if ip_bin:
+            commands.append([ip_bin, "-6", "addr", "show", "dev", "CloudflareWARP"])
+            commands.append([ip_bin, "-6", "addr", "show", "scope", "global"])
+    for cmd in commands:
+        try:
+            res = run_hidden(cmd, timeout=5.0)
+            if res.returncode != 0:
+                continue
             for line in res.stdout.splitlines():
-                m = _IPV6_RE.search(line)
-                if not m:
-                    continue
-                cand = m.group(1).split("%", 1)[0]
-                try:
-                    ip = ipaddress.IPv6Address(cand)
-                except ValueError:
-                    continue
-                if ip.is_link_local or ip.is_loopback or ip.is_multicast:
-                    continue
-                if is_cloudflare_v6(str(ip)) or ip.is_global:
-                    return str(ip)
-    except Exception:
-        pass
+                for match in _IPV6_RE.finditer(line):
+                    cand = match.group(1).split("/", 1)[0].split("%", 1)[0]
+                    try:
+                        ip = ipaddress.IPv6Address(cand)
+                    except ValueError:
+                        continue
+                    if ip.is_link_local or ip.is_loopback or ip.is_multicast:
+                        continue
+                    if is_cloudflare_v6(str(ip)) or ip.is_global:
+                        return str(ip)
+        except Exception:
+            pass
     return None
 
 
@@ -698,9 +763,47 @@ def keeper_pause_ctx(reason: str, seconds: int = 180) -> Iterator[None]:
             pass
 
 
+def _posix_lock_file(name: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+    _LINUX_LOCK_DIR.mkdir(parents=True, exist_ok=True)
+    return _LINUX_LOCK_DIR / f"{safe}.lock"
+
+
+@contextlib.contextmanager
+def _posix_flock(name: str, timeout: float, nonblocking: bool = False) -> Iterator[bool]:
+    import fcntl
+
+    fd = os.open(_posix_lock_file(name), os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
+    try:
+        deadline = time.monotonic() + max(0.0, timeout)
+        flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking or timeout <= 0 else 0)
+        while True:
+            try:
+                fcntl.flock(fd, flags)
+                acquired = True
+                break
+            except BlockingIOError:
+                if nonblocking or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+        yield acquired
+    finally:
+        try:
+            if acquired:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
+
 @contextlib.contextmanager
 def state_file_lock(timeout: float = 5.0) -> Iterator[None]:
     """Cross-process mutex guarding shared guard state read-modify-write cycles."""
+    if not IS_WINDOWS:
+        with _posix_flock("OpencodeUnlimitedState", timeout) as _acquired:
+            yield
+        return
     try:
         kernel32 = ctypes.windll.kernel32
         kernel32.CreateMutexW.restype = ctypes.c_void_p
@@ -734,7 +837,11 @@ def state_file_lock(timeout: float = 5.0) -> Iterator[None]:
 
 @contextlib.contextmanager
 def named_mutex_lock(name: str, timeout: float = 30.0) -> Iterator[bool]:
-    """Cross-process/cross-thread Windows mutex; yields True when acquired."""
+    """Cross-process mutex; yields True when acquired."""
+    if not IS_WINDOWS:
+        with _posix_flock(name, timeout, nonblocking=timeout <= 0) as acquired:
+            yield acquired
+        return
     handle = None
     acquired = False
     try:
@@ -827,7 +934,18 @@ def clear_transient_opencode_caches(
 
 
 def acquire_mutex(name: str) -> int | None:
-    """Acquire a named Windows mutex; returns handle if newly owned, else None."""
+    """Acquire a process-lifetime named mutex; returns handle if newly owned, else None."""
+    if not IS_WINDOWS:
+        import fcntl
+
+        fd = os.open(_posix_lock_file(name), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return None
+        _HELD_LOCKS.add(fd)
+        return fd
     kernel32 = ctypes.windll.kernel32
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     handle = kernel32.CreateMutexW(None, False, f"Local\\{name}")
@@ -842,7 +960,12 @@ def acquire_mutex(name: str) -> int | None:
 
 
 def is_admin() -> bool:
-    """Return True if the current process has Administrator privileges."""
+    """Return True if the current process has Administrator/root privileges."""
+    if not IS_WINDOWS:
+        try:
+            return os.geteuid() == 0
+        except Exception:
+            return False
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:

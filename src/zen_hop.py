@@ -32,13 +32,27 @@ def main() -> int:
         return 1
 
     print(f"new /64: {new_v6}")
+    cleared_msg = ""
+    try:
+        from opencode_db import strip_free_limit_errors
+        res = strip_free_limit_errors()
+        n = int(res.get("cleared", 0) or 0) + int(res.get("deleted", 0) or 0)
+        if n:
+            cleared_msg = f" (cleared {n} stored free-limit error record(s))"
+        elif res.get("error"):
+            cleared_msg = f" (stored error cleanup note: {res['error']})"
+    except Exception as exc:
+        cleared_msg = f" (stored error cleanup note: {exc})"
+    if cleared_msg:
+        print(cleared_msg.strip())
+
     old_prefix = normalize_v6_64(old_v6)
     new_prefix = normalize_v6_64(new_v6)
     if new_prefix and new_prefix != old_prefix:
         print("== FRESH /64 ✓ — re-send your message ==")
         return 0
     if new_v6 != old_v6:
-        print("== FRESH /64 ✓ — re-send your message ==")
+        print("== FRESH IPv6 address ✓ (same /64) — retry your message; if still limited run me again ==")
         return 0
 
     print("== cloudflare handed back the same block — run me again ==")

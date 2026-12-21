@@ -49,6 +49,33 @@ class ZenGuardTests(unittest.TestCase):
                 self.assertFalse(zg._read_new_log_bytes(state))
             self.assertEqual(state["pending_session"], "")
 
+    def test_todays_free_messages_error_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "opencode.log"
+            log.write_text(
+                'timestamp=2026-12-21T08:35:00.000Z level=ERROR run=x message="stream error" '
+                'providerID=opencode session.id=ses_abc123 error.error="AI_APICallError: '
+                "You've used today's free messages. They reset at 2:00 AM\"\n",
+                encoding="utf-8",
+            )
+            state = zg._default_state(0)
+            with mock.patch.object(zg, "OPENCODE_LOG_FILE", log):
+                self.assertTrue(zg._read_new_log_bytes(state))
+            self.assertEqual(state["pending_session"], "ses_abc123")
+
+    def test_permission_log_line_mentioning_free_limit_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "opencode.log"
+            log.write_text(
+                'timestamp=2026-12-21T08:33:56.632Z level=INFO run=x '
+                'message=evaluated permission=bash pattern="grep -niE \\"free-limit|used today\\"" '
+                "action.permission=* action.action=allow\n",
+                encoding="utf-8",
+            )
+            state = zg._default_state(0)
+            with mock.patch.object(zg, "OPENCODE_LOG_FILE", log):
+                self.assertFalse(zg._read_new_log_bytes(state))
+
     def test_reload_shared_fields_includes_pending_session(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "guard_state.json"

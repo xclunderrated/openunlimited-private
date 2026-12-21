@@ -1453,6 +1453,13 @@ class AvatarControlApi:
         Chats and OpenCode session/project identifiers are intentionally preserved.
         """
         cleared = clear_transient_opencode_caches()
+        try:
+            from opencode_db import strip_free_limit_errors
+            errs = strip_free_limit_errors()
+            if int(errs.get("cleared", 0) or 0) + int(errs.get("deleted", 0) or 0):
+                cleared.append("stored free-limit errors")
+        except Exception:
+            pass
 
         # Clear guard blacklist and reset edge override
         self.clear_blacklist()
