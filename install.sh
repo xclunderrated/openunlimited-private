@@ -19,7 +19,7 @@ SHIM="$HOME/.local/bin/opencode"
 KEEPER_UNIT="${BRAND}-keeper.service"
 GUARD_UNIT="${BRAND}-guard.service"
 SUDOERS_FILE="/etc/sudoers.d/$BRAND"
-REPO_URL="https://github.com/xclunderrated/openunlimited"
+REPO_URL="https://github.com/xclunderrated/openunlimited-private"
 
 say(){ echo -e "  $*"; }
 ok(){ echo -e "  \e[32m✓\e[0m $*"; }

@@ -11,7 +11,7 @@ Only OpenCode uses the WARP connection in **App Only (Isolated)** mode, so games
 The Linux port runs the same WARP App Only (Isolated) behavior through user systemd services — no root keeper daemon needed.
 
 ```bash
-git clone https://github.com/xclunderrated/openunlimited
+git clone https://github.com/xclunderrated/openunlimited-private
 cd openunlimited
 bash install.sh
 ```
@@ -40,7 +40,7 @@ Logs live in `~/.local/share/opencode-unlimited/{keeper,guard}/`.
 
 ## Install
 
-**Use the online installer: [OpencodeUnlimited-Setup.exe](https://github.com/xclunderrated/openunlimited/raw/main/dist/OpencodeUnlimited-Setup.exe)**
+**Use the online installer: [OpencodeUnlimited-Setup.exe](https://github.com/xclunderrated/openunlimited-private/raw/main/dist/OpencodeUnlimited-Setup.exe)**
 
 1. Download and run `OpencodeUnlimited-Setup.exe`. If Opencode Unlimited is already installed, run it again: the installer finds your existing installation and updates it in place, keeping your settings and sessions.
 2. If Windows SmartScreen appears (the app is unsigned), click **More info -> Run anyway**.
