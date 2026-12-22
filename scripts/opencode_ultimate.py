@@ -352,22 +352,11 @@ def switch_two() -> int:
             if not _wait_http(HEALTHZ_URL, timeout_s=180):
                 raise RuntimeError(f"gateway did not become healthy at {HEALTHZ_URL}")
         models = _gateway_models(api_key) or list(FALLBACK_MODELS)
-        # Prefer a model verified against the live gateway; big-pickle
-        # (models[0]) is a reasoning model that often returns an error or
-        # empty completion through the gateway, which looks like a hang.
-        default_model = next(
-            (m for m in ("beam-free", "deepseek-v4.1-flash-free") if m in models),
-            models[0],
-        )
+        default_model = "beam-free" if "beam-free" in models else models[0]
 
         cfg = _load_config()
-        prev_model = cfg.get("model")
-        if isinstance(prev_model, str) and prev_model.startswith(f"{PROVIDER_ID}/"):
-            # Already pointed at the gateway (mixed state from a prior
-            # switch): never save that as the "previous" model to restore.
-            prev_model = None
         _save_state({
-            "prev_model": prev_model,
+            "prev_model": cfg.get("model"),
             "prev_had_provider": isinstance(cfg.get("provider"), dict)
             and PROVIDER_ID in cfg.get("provider", {}),
         })
@@ -448,13 +437,6 @@ def switch_one() -> int:
         if isinstance(model, str) and model.startswith(f"{PROVIDER_ID}/"):
             state = _load_state()
             prev_model = state.get("prev_model")
-            if (
-                isinstance(prev_model, str)
-                and prev_model.startswith(f"{PROVIDER_ID}/")
-            ):
-                # Dangling gateway model saved by an older switch: restoring
-                # it would leave "model" pointing at a deleted provider.
-                prev_model = None
             if prev_model:
                 cfg["model"] = prev_model
             else:
