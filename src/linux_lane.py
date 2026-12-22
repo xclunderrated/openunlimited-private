@@ -24,7 +24,6 @@ from pathlib import Path
 
 from ouc_common import (
     BRAND,
-    LANE_DIR,
     SERVICE_PROXY_PORT,
     find_opencode_cli,
 )
@@ -42,25 +41,7 @@ def _port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.6) -> bool
         return False
 
 
-def _ultimate_mode_path() -> Path:
-    return Path(LANE_DIR) / "ultimate_mode.txt"
-
-
-def _ultimate_mode() -> str:
-    """Which project owns `opencode`: "one" (this lane) or "two" (gateway)."""
-    if os.environ.get("OUC_OFF") == "1":
-        return "two"
-    try:
-        return _ultimate_mode_path().read_text(encoding="utf-8").strip().lower()
-    except OSError:
-        return "one"
-
-
 def _bypass_proxy(args: list[str]) -> bool:
-    # In ultimate-two mode the keeper is stopped on purpose; never let the
-    # shim resurrect it. Plain `opencode` must exec the real binary bare.
-    if _ultimate_mode() == "two":
-        return True
     if any(a in _INFO_FLAGS or a.startswith("--completions=") for a in args):
         return True
     for arg in args:
@@ -266,12 +247,6 @@ def main() -> int:
         return 1
 
     if _bypass_proxy(args):
-        # Scrub any inherited lane-proxy env so a bypassed launch (e.g. in
-        # ultimate-two mode, while the keeper is stopped) cannot inherit a
-        # dead proxy and fail every request.
-        for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy"):
-            if f"127.0.0.1:{SERVICE_PROXY_PORT}" in os.environ.get(key, ""):
-                os.environ.pop(key, None)
         os.execv(real, [real, *args])
 
     # A Ctrl+E restart requested just before exit may land here on the
