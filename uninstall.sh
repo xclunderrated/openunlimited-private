@@ -42,8 +42,7 @@ else
   warn "removed opencode shim (no stock binary found to restore)"
 fi
 
-rm -f "$HOME/.local/bin/${BRAND}-hop" "$HOME/.local/bin/${BRAND}-doctor" \
-      "$HOME/.local/bin/opencode-ultimate-one" "$HOME/.local/bin/opencode-ultimate-two"
+rm -f "$HOME/.local/bin/${BRAND}-hop" "$HOME/.local/bin/${BRAND}-doctor"
 rm -rf "$DEST" && ok "state + scripts removed"
 
 if [ -f "$SUDOERS_FILE" ]; then

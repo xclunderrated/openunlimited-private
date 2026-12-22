@@ -324,15 +324,6 @@ EOF
 chmod +x "$HOME/.local/bin/${BRAND}-clear"
 ok "stored free-limit error cleaner → ${BRAND}-clear"
 
-for ULT in one two; do
-cat > "$HOME/.local/bin/opencode-ultimate-$ULT" <<EOF
-#!/usr/bin/env bash
-exec $(command -v python3) "$DEST/scripts/opencode_ultimate.py" $ULT "\$@"
-EOF
-chmod +x "$HOME/.local/bin/opencode-ultimate-$ULT"
-done
-ok "ultimate switcher → opencode-ultimate-one / opencode-ultimate-two"
-
 # ---------------------------------------------------------------- wait for service proxy, verify end-to-end
 say "waiting for the local egress proxy on 127.0.0.1:41987…"
 PROXY_UP=0

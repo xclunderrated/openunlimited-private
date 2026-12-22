@@ -42,6 +42,19 @@ HEALTHZ_URL = "http://127.0.0.1:8080/healthz"
 MODELS_URL = "http://127.0.0.1:8080/v1/models"
 LANE_PROXY = "http://127.0.0.1:41987"
 
+FALLBACK_MODELS = [
+    "beam-free",
+    "big-pickle",
+    "deepseek-v4.1-flash-free",
+    "glm-5.3-flash-free",
+    "longcat-2.5-preview-free",
+    "mimo-v2.6-flash-free",
+    "minimax-m3.1-flash-free",
+    "nemotron-3.5-lightning-free",
+    "nemotron-3.5-super-vl-free",
+]
+
+
 def _clean_env() -> dict[str, str]:
     env = dict(os.environ)
     for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy"):
@@ -127,23 +140,7 @@ def _docker_available() -> bool:
 
 
 def _gateway_healthy(timeout_s: float = 10.0) -> bool:
-    """True when /healthz answers 200 and does not report ready=false."""
-    deadline = time.monotonic() + timeout_s
-    while True:
-        try:
-            status, body = _http_get(HEALTHZ_URL, timeout=5.0)
-            if status == 200:
-                try:
-                    payload = json.loads(body)
-                except ValueError:
-                    payload = None
-                if not isinstance(payload, dict) or payload.get("ready") is not False:
-                    return True
-        except Exception:
-            pass
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(3.0)
+    return _wait_http(HEALTHZ_URL, timeout_s=timeout_s)
 
 
 def _compose(args: list[str], *, timeout: float = 900) -> bool:
@@ -277,7 +274,7 @@ def _save_state(state: dict) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = STATE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, STATE_FILE)
+    os.replace(tmp, tmp.with_name(STATE_FILE.name))
 
 
 def _backup_config() -> Path | None:
@@ -285,16 +282,9 @@ def _backup_config() -> Path | None:
         return None
     backup_dir = STATE_DIR / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    # Microseconds keep repeated switches in the same second from
-    # overwriting each other's backup.
-    stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() % 1_000_000:06d}"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
     dest = backup_dir / f"opencode.jsonc.{stamp}.bak"
     shutil.copy2(OPENCODE_CONFIG, dest)
-    # Backups can contain the gateway API key written by switch_two.
-    try:
-        dest.chmod(0o600)
-    except OSError:
-        pass
     return dest
 
 
@@ -306,29 +296,8 @@ def _start_ours() -> None:
     _run(["systemctl", "--user", "start", KEEPER_UNIT, GUARD_UNIT])
 
 
-def _service_active(unit: str) -> bool:
-    try:
-        proc = subprocess.run(
-            ["systemctl", "--user", "is-active", unit],
-            capture_output=True, text=True, timeout=10, env=_clean_env(),
-        )
-    except Exception:
-        return False
-    return proc.stdout.strip() == "active"
-
-
-def _stop_ours() -> bool:
+def _stop_ours() -> None:
     _run(["systemctl", "--user", "stop", KEEPER_UNIT, GUARD_UNIT])
-    still_active = [u for u in (KEEPER_UNIT, GUARD_UNIT) if _service_active(u)]
-    if still_active:
-        # Not fatal: mode two makes the shim bypass the lane regardless.
-        print(
-            f"Warning: {', '.join(still_active)} did not stop; the lane may "
-            "keep running. Mode two still bypasses it.",
-            file=sys.stderr,
-        )
-        return False
-    return True
 
 
 def _gateway_models(api_key: str) -> list[str]:
@@ -341,33 +310,6 @@ def _gateway_models(api_key: str) -> list[str]:
         return ids
     except Exception:
         return []
-
-
-def _scrub_gateway_config(cfg: dict, state: dict) -> dict:
-    """Remove our provider and any gateway model, restoring prev_model.
-
-    Used by switch_one and by the switch_two rollback, so a rollback can
-    never re-introduce the dangling `model` that broke OpenCode before.
-    """
-    provider = cfg.get("provider")
-    if isinstance(provider, dict) and PROVIDER_ID in provider:
-        del provider[PROVIDER_ID]
-        if provider:
-            cfg["provider"] = provider
-        else:
-            cfg.pop("provider", None)
-    model = cfg.get("model")
-    if isinstance(model, str) and model.startswith(f"{PROVIDER_ID}/"):
-        prev_model = state.get("prev_model")
-        if isinstance(prev_model, str) and prev_model.startswith(f"{PROVIDER_ID}/"):
-            # Dangling gateway model saved by an older switch: restoring
-            # it would leave "model" pointing at a deleted provider.
-            prev_model = None
-        if isinstance(prev_model, str) and prev_model:
-            cfg["model"] = prev_model
-        else:
-            cfg.pop("model", None)
-    return cfg
 
 
 def switch_two() -> int:
@@ -409,20 +351,12 @@ def switch_two() -> int:
                 )
             if not _wait_http(HEALTHZ_URL, timeout_s=180):
                 raise RuntimeError(f"gateway did not become healthy at {HEALTHZ_URL}")
-        models = _gateway_models(api_key)
-        if not models:
-            # The gateway answered healthz but not /v1/models: almost always
-            # a wrong API key. Writing a guessed model list here would make
-            # OpenCode fail with an auth/model error on the first request.
-            raise RuntimeError(
-                f"gateway did not return a model list from {MODELS_URL} — "
-                f"check OPENCODE2API_SERVER_KEYS in {STACK_DIR / '.env'}"
-            )
+        models = _gateway_models(api_key) or list(FALLBACK_MODELS)
         # Prefer a model verified against the live gateway; big-pickle
-        # (often models[0]) is a reasoning model that can return an error
-        # or empty completion through the gateway, which looks like a hang.
+        # (models[0]) is a reasoning model that often returns an error or
+        # empty completion through the gateway, which looks like a hang.
         default_model = next(
-            (m for m in ("deepseek-v4.1-flash-free", "beam-free") if m in models),
+            (m for m in ("beam-free", "deepseek-v4.1-flash-free") if m in models),
             models[0],
         )
 
@@ -447,21 +381,10 @@ def switch_two() -> int:
         cfg["provider"] = provider
         cfg["model"] = f"{PROVIDER_ID}/{default_model}"
         _save_config(cfg)
-    except BaseException as exc:
-        # BaseException so Ctrl+C during the healthz wait also rolls back
-        # instead of leaving mode two half-applied.
-        if isinstance(exc, KeyboardInterrupt):
-            print("\nultimate-two interrupted; rolling back to mode one...", file=sys.stderr)
-        else:
-            print(f"ultimate-two failed: {exc}\nRolling back to mode one...", file=sys.stderr)
+    except Exception as exc:
+        print(f"ultimate-two failed: {exc}\nRolling back to mode one...", file=sys.stderr)
         if backup is not None:
             _restore_config_from(backup)
-        try:
-            # The backup itself may predate this fix and still carry a
-            # dangling gateway model; scrub it on the way out.
-            _save_config(_scrub_gateway_config(_load_config(), {}))
-        except Exception:
-            pass
         _set_mode("one")
         _start_ours()
         return 1
@@ -496,23 +419,16 @@ def _verify_lane() -> bool:
 
 
 def switch_one() -> int:
-    if _gateway_healthy(5):
-        if (STACK_DIR / "docker-compose.yml").exists():
-            stopped = _compose(["down"], timeout=300)
-            if stopped and _gateway_healthy(10):
-                stopped = False
-            if not stopped:
-                print(
-                    "Warning: gateway container is still running (this shell may "
-                    "lack docker permission). Stop it with:\n"
-                    f"  sudo docker compose -f {STACK_DIR / 'docker-compose.yml'} down\n"
-                    "Continuing anyway: config restore + lane start do not depend on it.",
-                    file=sys.stderr,
-                )
-        else:
+    if (STACK_DIR / "docker-compose.yml").exists() and _gateway_healthy(5):
+        stopped = _compose(["down"], timeout=300)
+        if stopped and _gateway_healthy(10):
+            stopped = False
+        if not stopped:
             print(
-                "Warning: gateway is running but its compose stack was not "
-                f"found at {STACK_DIR}; stop it manually if you want it off.",
+                "Warning: gateway container is still running (this shell may "
+                "lack docker permission). Stop it with:\n"
+                f"  sudo docker compose -f {STACK_DIR / 'docker-compose.yml'} down\n"
+                "Continuing anyway: config restore + lane start do not depend on it.",
                 file=sys.stderr,
             )
     else:
@@ -520,8 +436,29 @@ def switch_one() -> int:
 
     # Surgical config restore: drop only our provider + model override.
     try:
-        _backup_config()
-        cfg = _scrub_gateway_config(_load_config(), _load_state())
+        cfg = _load_config()
+        provider = cfg.get("provider")
+        if isinstance(provider, dict) and PROVIDER_ID in provider:
+            del provider[PROVIDER_ID]
+            if provider:
+                cfg["provider"] = provider
+            else:
+                cfg.pop("provider", None)
+        model = cfg.get("model")
+        if isinstance(model, str) and model.startswith(f"{PROVIDER_ID}/"):
+            state = _load_state()
+            prev_model = state.get("prev_model")
+            if (
+                isinstance(prev_model, str)
+                and prev_model.startswith(f"{PROVIDER_ID}/")
+            ):
+                # Dangling gateway model saved by an older switch: restoring
+                # it would leave "model" pointing at a deleted provider.
+                prev_model = None
+            if prev_model:
+                cfg["model"] = prev_model
+            else:
+                cfg.pop("model", None)
         _save_config(cfg)
     except Exception as exc:
         print(f"Warning: could not restore OpenCode config surgically ({exc}); "

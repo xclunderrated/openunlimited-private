@@ -51,10 +51,9 @@ def _ultimate_mode() -> str:
     if os.environ.get("OUC_OFF") == "1":
         return "two"
     try:
-        value = _ultimate_mode_path().read_text(encoding="utf-8").strip().lower()
+        return _ultimate_mode_path().read_text(encoding="utf-8").strip().lower()
     except OSError:
         return "one"
-    return value if value in ("one", "two") else "one"
 
 
 def _bypass_proxy(args: list[str]) -> bool:
