@@ -138,6 +138,8 @@ class ZenGuardTests(unittest.TestCase):
             sys.modules, {"proxy_chain": proxy_chain, "tor_manager": tor_manager}
         ), mock.patch.object(zg, "_save_state"), \
              mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=False), \
              mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
             zg._rotate(state, None, "ses_quota")
 
@@ -145,6 +147,69 @@ class ZenGuardTests(unittest.TestCase):
         self.assertEqual(state["pending_session"], "")
         self.assertEqual(state["hops"], 1)
         self.assertEqual(state["hops_since_deep_reset"], 1)
+
+    def test_no_wall_suppression_when_auto_resume_is_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "opencode.log"
+            log.write_text("", encoding="utf-8")
+            state = zg._default_state(0)
+            with mock.patch.object(zg, "OPENCODE_LOG_FILE", log), \
+                 mock.patch.object(zg, "_auto_resume_enabled", return_value=False):
+                self.assertEqual(zg._self_resume_suppress_until(), 0.0)
+                state["suppress_wall_until"] = zg._self_resume_suppress_until()
+                # A real wall right after a rotation must still be seen.
+                log.write_text(
+                    "level=ERROR cause=\"Free usage limit reached\"\n",
+                    encoding="utf-8",
+                )
+                self.assertTrue(zg._read_new_log_bytes(state))
+
+    def test_wall_suppression_window_stays_when_auto_resume_is_enabled(self) -> None:
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True):
+            until = zg._self_resume_suppress_until()
+        self.assertGreater(until, zg.time.time())
+        self.assertLessEqual(
+            until, zg.time.time() + zg.SELF_RESUME_SUPPRESS_SECONDS + 1.0
+        )
+
+    def test_unexpected_rotation_error_keeps_wall_queued(self) -> None:
+        state = zg._default_state()
+        state["pending_session"] = "ses_quota"
+        with mock.patch.object(zg, "_rotate", side_effect=RuntimeError("boom")), \
+             mock.patch.object(zg, "_save_state") as save_state, \
+             mock.patch.object(zg, "append_log") as append_log:
+            zg._attempt_rotation(state, None, "ses_quota")
+
+        self.assertTrue(state["pending_wall"])
+        self.assertEqual(state["pending_session"], "ses_quota")
+        self.assertEqual(state["wall_streak"], 1)
+        self.assertGreater(state["cooldown_until"], int(zg.time.time()))
+        save_state.assert_called_once()
+        logged = " ".join(str(c.args[1]) for c in append_log.call_args_list if len(c.args) > 1)
+        self.assertIn("boom", logged)
+
+    def test_successful_rotation_reclears_stored_limit_errors(self) -> None:
+        proxy_chain = types.ModuleType("proxy_chain")
+        proxy_chain.get_egress_config = lambda: {"mode": "tor", "warp_scope": "isolated"}
+        tor_manager = types.ModuleType("tor_manager")
+        tor_manager.get_active_tor_target = lambda: True
+        tor_manager.rotate_tor_circuit = lambda: (True, "new circuit")
+        tor_manager.start_portable_tor = lambda: (True, "started")
+
+        state = zg._default_state()
+        with mock.patch.dict(
+            sys.modules, {"proxy_chain": proxy_chain, "tor_manager": tor_manager}
+        ), mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_maybe_auto_deep_reset"), \
+             mock.patch.object(zg, "_dispatch_auto_resume"), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=False), \
+             mock.patch.object(zg, "_clear_stored_limit_errors") as clear:
+            zg._rotate(state, None, "")
+
+        # Once before the hop (wall triggers cleanup) and once after it finishes.
+        self.assertEqual(clear.call_count, 2)
+        self.assertEqual(state["suppress_wall_until"], 0.0)
 
 
 if __name__ == "__main__":

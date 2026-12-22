@@ -36,6 +36,7 @@ BLACKLIST_MAX = 200
 MAX_READ_BYTES = 50_000_000
 SELF_RESUME_SUPPRESS_SECONDS = 15.0
 AUTO_DEEP_RESET_EVERY = 2
+STORED_CLEANUP_INTERVAL_SECONDS = 120
 _SESSION_ID_RE = re.compile(
     r"""(?:sessionID|session\.id)["']?\s*[:=]\s*["']?(ses_[A-Za-z0-9]+)"""
 )
@@ -245,11 +246,31 @@ def _clear_stored_limit_errors() -> int:
         return 0
 
 
+def _auto_resume_enabled() -> bool:
+    try:
+        from auto_resume import is_auto_resume_enabled
+        return bool(is_auto_resume_enabled())
+    except Exception:
+        return False
+
+
+def _self_resume_suppress_until() -> float:
+    """Only ignore wall lines for the window in which auto-resume emits them.
+
+    With auto-resume disabled (Linux default) no self-generated 'continue'
+    request exists, so suppressing a real wall in the seconds after a rotation
+    would drop it and leave the user stuck at the limit banner.
+    """
+    if not _auto_resume_enabled():
+        return 0.0
+    return time.time() + SELF_RESUME_SUPPRESS_SECONDS
+
+
 def _dispatch_auto_resume(session_id: str = "") -> None:
     """Dispatch 'continue' to the active OpenCode session after a successful rotation."""
     try:
-        from auto_resume import resume_active_session, is_auto_resume_enabled
-        if not is_auto_resume_enabled():
+        from auto_resume import resume_active_session
+        if not _auto_resume_enabled():
             return
         last_msg = ""
         # Retry a couple of times in case the local OpenCode service is still
@@ -434,10 +455,12 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         cd = _next_cooldown(state, time.time())
         state["last_hop"] = int(now)
         state["hops"] = int(state.get("hops", 0) or 0) + 1
-        state["suppress_wall_until"] = time.time() + SELF_RESUME_SUPPRESS_SECONDS
+        state["suppress_wall_until"] = _self_resume_suppress_until()
         state["pending_session"] = ""
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Tor rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
+        # A client retry can store a fresh limit error while the hop is in flight.
+        _clear_stored_limit_errors()
         _maybe_auto_deep_reset(state)
         _dispatch_auto_resume(session_id)
         return
@@ -460,10 +483,11 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         cd = _next_cooldown(state, time.time())
         state["last_hop"] = int(now)
         state["hops"] = int(state.get("hops", 0) or 0) + 1
-        state["suppress_wall_until"] = time.time() + SELF_RESUME_SUPPRESS_SECONDS
+        state["suppress_wall_until"] = _self_resume_suppress_until()
         state["pending_session"] = ""
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Custom proxy rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
+        _clear_stored_limit_errors()
         _maybe_auto_deep_reset(state)
         _dispatch_auto_resume(session_id)
         return
@@ -531,7 +555,7 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         state["last_hop"] = int(now)
         state["current"] = new_v6
         state["hops"] = int(state.get("hops", 0) or 0) + 1
-        state["suppress_wall_until"] = time.time() + SELF_RESUME_SUPPRESS_SECONDS
+        state["suppress_wall_until"] = _self_resume_suppress_until()
         state["pending_session"] = ""
         _save_state(state)
         append_log(
@@ -543,6 +567,8 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
             (LANE_DIR / "edge_reroll").write_text(str(time.time()), encoding="utf-8")
         except Exception:
             pass
+        # A client retry can store a fresh limit error while the hop is in flight.
+        _clear_stored_limit_errors()
         _maybe_auto_deep_reset(state)
         _dispatch_auto_resume(session_id)
     else:
@@ -550,6 +576,19 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         append_log(
             GUARD_LOG_FILE,
             f"rotation failed — keeper will keep the tunnel alive, retrying after {cd}s cooldown",
+        )
+
+
+def _attempt_rotation(state: dict, warp_bin: str | None, session_id: str = "") -> None:
+    """Rotate once; if anything unexpected raises, keep the wall queued for retry."""
+    try:
+        _rotate(state, warp_bin, session_id)
+    except Exception as exc:
+        append_log(GUARD_LOG_FILE, f"rotation error: {exc}")
+        cd = _mark_failed_attempt(state, time.time())
+        append_log(
+            GUARD_LOG_FILE,
+            f"rotation failed unexpectedly — wall stays queued; retrying after {cd}s cooldown",
         )
 
 
@@ -567,6 +606,7 @@ def main() -> int:
     )
     # Clean any stale stored free-limit errors left from before this start.
     _clear_stored_limit_errors()
+    last_stored_cleanup = time.monotonic()
 
     while True:
         time.sleep(POLL_SECONDS)
@@ -581,6 +621,11 @@ def main() -> int:
                         GUARD_LOG_FILE,
                         f"warp-cli re-detected: {warp_bin or 'not found'}",
                     )
+            # Even if log detection was missed (truncated log, restart), strip
+            # stale stored limit errors periodically so the banner cannot stick.
+            if time.monotonic() - last_stored_cleanup >= STORED_CLEANUP_INTERVAL_SECONDS:
+                _clear_stored_limit_errors()
+                last_stored_cleanup = time.monotonic()
             with state_file_lock():
                 _reload_shared_fields(state)
                 wall = _read_new_log_bytes(state)
@@ -609,7 +654,7 @@ def main() -> int:
             pending_session = str(state.get("pending_session", "") or "")
             state["pending_wall"] = False
             _save_state(state)
-            _rotate(state, warp_bin, pending_session)
+            _attempt_rotation(state, warp_bin, pending_session)
         except Exception as exc:
             append_log(GUARD_LOG_FILE, f"guard error: {exc}")
 

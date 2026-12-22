@@ -35,6 +35,41 @@ systemctl --user is-active --quiet ${BRAND}-guard \
   && ok "zen-guard service (user)" \
   || bad "zen-guard down — systemctl --user restart ${BRAND}-guard"
 
+# ---- keeper repair backoff
+if [ -f "$DEST/keeper/repair_state.json" ]; then
+  REPAIR=$(python3 - "$DEST/keeper/repair_state.json" <<'PY' 2>/dev/null
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("unreadable")
+    raise SystemExit
+now = time.time()
+failures = int(d.get("failures", 0) or 0)
+next_ts = float(d.get("next_attempt_ts", 0) or 0)
+if failures > 0 and next_ts > now:
+    print(f"backoff:{failures}:{int(next_ts - now)}")
+elif failures > 0:
+    print(f"retrying:{failures}")
+else:
+    print("ok")
+PY
+)
+  case "$REPAIR" in
+    backoff:*)
+      F=$(echo "$REPAIR" | cut -d: -f2)
+      L=$(echo "$REPAIR" | cut -d: -f3)
+      warn "WARP repair backed off after ${F} failure(s) — retry in ${L}s (keeper auto-heals; manual: ${BRAND}-hop)"
+      ;;
+    retrying:*)
+      warn "WARP repair pending after ${REPAIR#retrying:} failure(s) — keeper retries on next tick"
+      ;;
+    unreadable)
+      warn "could not read keeper repair state ($DEST/keeper/repair_state.json)"
+      ;;
+  esac
+fi
+
 # ---- warp tunnel
 SOCKS_OK=0
 if python3 - <<'PY' 2>/dev/null
@@ -96,6 +131,50 @@ try:
 except Exception as e:
     print(f"    guard state unreadable: {e}")
 PY
+fi
+
+# ---- queued/stuck quota wall
+if [ -f "$DEST/guard/state.json" ]; then
+  GUARD_FLAGS=$(python3 - "$DEST/guard/state.json" <<'PY' 2>/dev/null
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("unreadable")
+    raise SystemExit
+now = time.time()
+pending = bool(d.get("pending_wall"))
+cooldown = float(d.get("cooldown_until", 0) or 0)
+streak = int(d.get("wall_streak", 0) or 0)
+last_hop = float(d.get("last_hop", 0) or 0)
+if pending:
+    print(f"pending:{max(0, int(cooldown - now))}:{streak}")
+elif streak >= 3 and now - last_hop < 900:
+    print(f"streak:{streak}")
+else:
+    print("ok")
+PY
+)
+  case "$GUARD_FLAGS" in
+    pending:*)
+      LEFT=$(echo "$GUARD_FLAGS" | cut -d: -f2)
+      STREAK=$(echo "$GUARD_FLAGS" | cut -d: -f3)
+      if [ "${LEFT:-0}" -gt 0 ] 2>/dev/null; then
+        warn "quota wall queued — rotation retry in ${LEFT}s (wall streak ${STREAK}) · manual hop: ${BRAND}-hop"
+      else
+        warn "quota wall queued — rotation due now (wall streak ${STREAK}) · if it persists: systemctl --user restart ${BRAND}-guard"
+      fi
+      ;;
+    streak:*)
+      warn "repeated quota walls (wall streak ${GUARD_FLAGS#streak:}) — check guard.log; manual hop: ${BRAND}-hop"
+      ;;
+    unreadable)
+      warn "could not read guard state for stuck-wall check"
+      ;;
+    *)
+      ok "guard rotation: no queued wall"
+      ;;
+  esac
 fi
 
 # ---- stored free-limit errors in opencode.db
