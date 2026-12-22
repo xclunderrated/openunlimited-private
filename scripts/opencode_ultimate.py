@@ -139,44 +139,6 @@ def _docker_available() -> bool:
         return False
 
 
-def _gateway_healthy(timeout_s: float = 10.0) -> bool:
-    return _wait_http(HEALTHZ_URL, timeout_s=timeout_s)
-
-
-def _compose(args: list[str], *, timeout: float = 900) -> bool:
-    """Run docker compose in the stack dir; fall back to passwordless sudo.
-
-    The compose CLI works without daemon access, so `docker compose version`
-    passing does not mean `up`/`down` will — the socket may be denied for
-    this shell (e.g. docker group not yet effective). Try plain docker once,
-    then `sudo -n docker` (non-interactive: fails fast when credentials are
-    not cached instead of hanging on a password prompt).
-    """
-    attempts = [["docker", "compose", *args]]
-    if shutil.which("sudo"):
-        attempts.append(["sudo", "-n", "docker", "compose", *args])
-    for cmd in attempts:
-        try:
-            proc = subprocess.run(
-                cmd, cwd=str(STACK_DIR), capture_output=True, text=True,
-                timeout=timeout, env=_clean_env(),
-            )
-        except Exception as exc:
-            print(f"{' '.join(cmd)} failed: {exc}", file=sys.stderr)
-            continue
-        if proc.returncode == 0:
-            if proc.stdout.strip():
-                print(proc.stdout.strip())
-            return True
-        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
-        print(
-            f"{' '.join(cmd)} failed (exit {proc.returncode}): "
-            + " | ".join(tail),
-            file=sys.stderr,
-        )
-    return False
-
-
 def _strip_jsonc(text: str) -> str:
     """Remove // and /* */ comments and trailing commas outside strings."""
     out: list[str] = []
@@ -313,44 +275,28 @@ def _gateway_models(api_key: str) -> list[str]:
 
 
 def switch_two() -> int:
-    # Gateway already running (typical: restart=unless-stopped)? Then no
-    # docker access is needed at all — probing /healthz is enough. Only
-    # require docker when the gateway actually has to be started. The old
-    # unconditional `docker compose up` rolled back whenever this shell
-    # lacked socket permission, even with a healthy gateway listening.
-    healthy = _gateway_healthy()
-    if not healthy:
-        if not _docker_available():
-            print(
-                "Docker is not installed and the gateway is not running; "
-                "ultimate-two cannot start it.\n"
-                "Install it once (Arch):\n"
-                "  sudo pacman -S docker docker-compose\n"
-                "  sudo systemctl enable --now docker\n"
-                "  sudo usermod -aG docker $USER   # then re-login\n"
-                "Nothing was changed; mode one is still active.",
-                file=sys.stderr,
-            )
-            return 1
-        if not (STACK_DIR / "docker-compose.yml").exists():
-            print(f"Gateway stack not found at {STACK_DIR}; nothing changed.", file=sys.stderr)
-            return 1
+    if not _docker_available():
+        print(
+            "Docker is not installed; ultimate-two cannot start the gateway.\n"
+            "Install it once (Arch):\n"
+            "  sudo pacman -S docker docker-compose\n"
+            "  sudo systemctl enable --now docker\n"
+            "  sudo usermod -aG docker $USER   # then re-login\n"
+            "Nothing was changed; mode one is still active.",
+            file=sys.stderr,
+        )
+        return 1
+    if not (STACK_DIR / "docker-compose.yml").exists():
+        print(f"Gateway stack not found at {STACK_DIR}; nothing changed.", file=sys.stderr)
+        return 1
 
     api_key = _read_api_key()
     backup = _backup_config()
     _set_mode("two")
     try:
-        if not healthy:
-            if not _compose(["up", "-d"]):
-                raise RuntimeError(
-                    "could not start the gateway via docker (socket permission "
-                    "in this shell?) and it was not already running. Run this "
-                    "from a shell with docker access (`newgrp docker` first), "
-                    "or start it once with: "
-                    f"sudo docker compose -f {STACK_DIR / 'docker-compose.yml'} up -d"
-                )
-            if not _wait_http(HEALTHZ_URL, timeout_s=180):
-                raise RuntimeError(f"gateway did not become healthy at {HEALTHZ_URL}")
+        _run(["docker", "compose", "up", "-d"], cwd=STACK_DIR, check=True, timeout=900)
+        if not _wait_http(HEALTHZ_URL, timeout_s=180):
+            raise RuntimeError(f"gateway did not become healthy at {HEALTHZ_URL}")
         models = _gateway_models(api_key) or list(FALLBACK_MODELS)
         default_model = "beam-free" if "beam-free" in models else models[0]
 
@@ -408,20 +354,10 @@ def _verify_lane() -> bool:
 
 
 def switch_one() -> int:
-    if (STACK_DIR / "docker-compose.yml").exists() and _gateway_healthy(5):
-        stopped = _compose(["down"], timeout=300)
-        if stopped and _gateway_healthy(10):
-            stopped = False
-        if not stopped:
-            print(
-                "Warning: gateway container is still running (this shell may "
-                "lack docker permission). Stop it with:\n"
-                f"  sudo docker compose -f {STACK_DIR / 'docker-compose.yml'} down\n"
-                "Continuing anyway: config restore + lane start do not depend on it.",
-                file=sys.stderr,
-            )
+    if _docker_available() and (STACK_DIR / "docker-compose.yml").exists():
+        _run(["docker", "compose", "down"], cwd=STACK_DIR, timeout=300)
     else:
-        print("Gateway not running; nothing to stop.")
+        print("Gateway not running / Docker unavailable; nothing to stop.")
 
     # Surgical config restore: drop only our provider + model override.
     try:
