@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ouc_common import (
@@ -41,6 +42,7 @@ STORED_CLEANUP_INTERVAL_SECONDS = 120
 _SESSION_ID_RE = re.compile(
     r"""(?:sessionID|session\.id)["']?\s*[:=]\s*["']?(ses_[A-Za-z0-9]+)"""
 )
+_LOG_TIMESTAMP_RE = re.compile(r"(?:^|\s)timestamp=([^\s]+)")
 
 
 def _default_state(offset: int = 0) -> dict:
@@ -48,6 +50,7 @@ def _default_state(offset: int = 0) -> dict:
         "blacklist": [],
         "offset": offset,
         "last_hop": 0,
+        "last_hop_done_at": 0.0,
         "hops": 0,
         "hops_since_deep_reset": 0,
         "auto_deep_resets": 0,
@@ -131,6 +134,12 @@ def _merge_disk_shared(state: dict) -> None:
         state["last_hop"] = disk_last
         if disk.get("current"):
             state["current"] = disk.get("current")
+        try:
+            disk_done = float(disk.get("last_hop_done_at", 0) or 0)
+        except Exception:
+            disk_done = 0.0
+        if disk_done:
+            state["last_hop_done_at"] = disk_done
     elif not state.get("current") and disk.get("current"):
         state["current"] = disk.get("current")
 
@@ -170,6 +179,7 @@ def _reload_shared_fields(state: dict) -> None:
         for key in (
             "blacklist",
             "last_hop",
+            "last_hop_done_at",
             "hops",
             "hops_since_deep_reset",
             "auto_deep_resets",
@@ -297,9 +307,12 @@ def _dispatch_auto_resume(session_id: str = "", queued_at: float = 0.0) -> None:
             return
         last_msg = ""
         # Retry a couple of times in case the local OpenCode service is still
-        # busy cleaning up the failed request (retries are idempotent).
+        # busy cleaning up the failed request (retries are idempotent). The
+        # first API attempt runs immediately so one slow session cannot delay
+        # the rest of a multi-session batch.
         for attempt in range(1, 3):
-            time.sleep(1.0 if attempt == 1 else 2.0)
+            if attempt > 1:
+                time.sleep(1.0)
             ok, res_msg = resume_active_session(session_id, since=queued_at)
             if ok:
                 if res_msg.lower().startswith("skipped"):
@@ -360,8 +373,9 @@ def _queue_auto_resume(
                 previous_times.setdefault(target, fallback_time)
 
     # A second wall while a resume batch is waiting must not drop sessions
-    # from the first batch. Keep earlier targets and refresh the timestamp for
-    # any session that just hit a new wall.
+    # from the first batch or push back an earlier session's timer. Keep each
+    # session's own queue time and refresh it only for sessions that just hit
+    # a new wall.
     targets = _unique_session_ids(previous_targets + new_targets)
     queued_at: dict[str, float] = {}
     for target in targets:
@@ -373,17 +387,29 @@ def _queue_auto_resume(
             except (TypeError, ValueError):
                 stamp = 0.0
             queued_at[target] = stamp or now
-    primary = sid or (new_targets[-1] if new_targets else (targets[-1] if targets else ""))
     state["resume_sessions"] = targets
-    state["resume_session"] = primary
-    state["resume_due_at"] = now + AUTO_RESUME_DELAY_SECONDS
     state["resume_queued_at"] = queued_at
-    if len(targets) > 1:
-        target = f"{len(targets)} sessions ({', '.join(targets)})"
-    elif targets:
-        target = f"session {targets[0]}"
-    else:
+    if not targets:
+        if previous_targets:
+            state["resume_due_at"] = min(
+                stamp + AUTO_RESUME_DELAY_SECONDS for stamp in queued_at.values()
+            )
+            return
+        state["resume_session"] = ""
+        state["resume_due_at"] = now + AUTO_RESUME_DELAY_SECONDS
         target = "latest session"
+    else:
+        primary = sid or (
+            new_targets[-1] if new_targets else (targets[-1] if targets else "")
+        )
+        state["resume_session"] = primary
+        state["resume_due_at"] = min(
+            stamp + AUTO_RESUME_DELAY_SECONDS for stamp in queued_at.values()
+        )
+        if len(targets) > 1:
+            target = f"{len(targets)} sessions ({', '.join(targets)})"
+        else:
+            target = f"session {targets[0]}"
     append_log(
         GUARD_LOG_FILE,
         f"[auto-resume] waiting {int(AUTO_RESUME_DELAY_SECONDS)}s before sending 'continue' to {target}",
@@ -391,7 +417,12 @@ def _queue_auto_resume(
 
 
 def _dispatch_due_auto_resume(state: dict, now: float | None = None) -> bool:
-    """Send the queued 'continue' once the post-limit wait has elapsed."""
+    """Dispatch every session whose own post-limit wait has elapsed.
+
+    Each session keeps its own queue timestamp, so a new wall for one session
+    can never delay an earlier session's resume timer. Sessions still waiting
+    remain queued with an updated earliest due time.
+    """
     at = time.time() if now is None else float(now)
     try:
         due = float(state.get("resume_due_at", 0) or 0)
@@ -406,7 +437,6 @@ def _dispatch_due_auto_resume(state: dict, now: float | None = None) -> bool:
     if not targets:
         # No session ID was captured: resume the latest session.
         targets = [""]
-    queued_at = max(0.0, due - AUTO_RESUME_DELAY_SECONDS)
     raw_queued_at = state.get("resume_queued_at")
     queue_times: dict[str, float] = {}
     if isinstance(raw_queued_at, dict):
@@ -417,18 +447,49 @@ def _dispatch_due_auto_resume(state: dict, now: float | None = None) -> bool:
                 continue
             if stamp > 0:
                 queue_times[str(key)] = stamp
-    state["resume_due_at"] = 0.0
-    state["resume_session"] = ""
-    state["resume_sessions"] = []
-    state["resume_queued_at"] = {}
+    fallback_queued_at = max(0.0, due - AUTO_RESUME_DELAY_SECONDS)
+    timed_targets: list[tuple[str, float]] = []
+    for target in targets:
+        stamp = queue_times.get(target, 0.0) or fallback_queued_at
+        timed_targets.append((target, stamp))
+    due_targets = [
+        (target, stamp)
+        for target, stamp in timed_targets
+        if stamp + AUTO_RESUME_DELAY_SECONDS <= at + 1e-6
+    ]
+    if not due_targets:
+        next_due = min(
+            stamp + AUTO_RESUME_DELAY_SECONDS for _, stamp in timed_targets
+        )
+        if next_due > due:
+            state["resume_due_at"] = next_due
+            _save_state(state)
+        return False
+    remaining = [
+        (target, stamp)
+        for target, stamp in timed_targets
+        if not (stamp + AUTO_RESUME_DELAY_SECONDS <= at + 1e-6)
+    ]
     state["suppress_wall_until"] = 0.0
     enabled = _auto_resume_enabled()
-    _save_state(state)
     if not enabled:
+        state["resume_due_at"] = 0.0
+        state["resume_session"] = ""
+        state["resume_sessions"] = []
+        state["resume_queued_at"] = {}
+        _save_state(state)
         return False
-    for target in targets:
-        target_queued_at = queue_times.get(target, queued_at)
-        _dispatch_auto_resume(target, target_queued_at)
+    state["resume_sessions"] = [target for target, _ in remaining]
+    state["resume_session"] = remaining[-1][0] if remaining else ""
+    state["resume_queued_at"] = {target: stamp for target, stamp in remaining}
+    state["resume_due_at"] = (
+        min(stamp + AUTO_RESUME_DELAY_SECONDS for _, stamp in remaining)
+        if remaining
+        else 0.0
+    )
+    _save_state(state)
+    for target, stamp in due_targets:
+        _dispatch_auto_resume(target, stamp)
     return True
 
 
@@ -448,25 +509,41 @@ def _is_burnt(state: dict, addr: str) -> bool:
     return any(x and normalize_v6_64(x) == prefix for x in state.get("blacklist", []))
 
 
-def _read_new_log_bytes(state: dict) -> bool:
-    """Return True if a new QuotaExceeded wall error appeared since the last offset.
+def _parse_log_timestamp(line: str) -> float:
+    match = _LOG_TIMESTAMP_RE.search(line)
+    if not match:
+        return 0.0
+    raw = match.group(1)
+    try:
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except (TypeError, ValueError):
+        return 0.0
 
-    Updates state["offset"] but leaves persistence to the caller (which holds
-    state_file_lock) so read + offset commit stay atomic across processes.
+
+def _read_new_log_wall_events(state: dict) -> list[dict]:
+    """Read new quota wall log lines with their original line timestamps.
+
+    Updates pending session fields and offset, leaving persistence to the
+    caller (which holds state_file_lock) so read + offset commit stay atomic.
     """
     if not OPENCODE_LOG_FILE.is_file():
-        return False
+        return []
     try:
         size = OPENCODE_LOG_FILE.stat().st_size
     except OSError:
-        return False
+        return []
 
     offset = int(state.get("offset", 0) or 0)
     if size < offset:
         offset = 0
 
     delta = size - offset
-    wall = False
+    events: list[dict] = []
     if delta > 0:
         # Cap the scan window on the newest bytes if the log jumped a lot.
         read_start = offset if delta <= MAX_READ_BYTES else max(0, size - MAX_READ_BYTES)
@@ -510,15 +587,21 @@ def _read_new_log_bytes(state: dict) -> bool:
                     continue
                 if not any(p in line_lower for p in wall_patterns):
                     continue
-                wall = True
-                for match in _SESSION_ID_RE.finditer(line):
-                    wall_sessions.append(match.group(1))
-            if wall:
+                sessions = [m.group(1) for m in _SESSION_ID_RE.finditer(line)]
+                events.append(
+                    {
+                        "timestamp": _parse_log_timestamp(line),
+                        "sessions": sessions,
+                    }
+                )
+                wall_sessions.extend(sessions)
+            if events:
                 new_sessions = _unique_session_ids(wall_sessions)
                 if not new_sessions:
                     matches = _SESSION_ID_RE.findall(chunk)
                     if matches:
                         new_sessions = [matches[-1]]
+                        events[-1]["sessions"] = new_sessions
                 existing = _unique_session_ids(state.get("pending_sessions"))
                 legacy = str(state.get("pending_session", "") or "").strip()
                 if legacy and state.get("pending_wall"):
@@ -533,7 +616,80 @@ def _read_new_log_bytes(state: dict) -> bool:
             pass
 
     state["offset"] = size
-    return wall
+    return events
+
+
+def _read_new_log_bytes(state: dict) -> bool:
+    """Return True if a new QuotaExceeded wall error appeared since the last offset."""
+    return bool(_read_new_log_wall_events(state))
+
+
+def _process_wall_events(state: dict, events: list[dict]) -> bool:
+    """Classify wall events against the last completed rotation.
+
+    A wall line whose own timestamp predates the completed rotation was
+    produced by a request already in flight on the old identity. That session
+    only needs its auto-resume queued on the fresh identity; forcing another
+    rotation/cooldown for it would delay every already-queued session.
+    Returns True only when a genuinely fresh wall still needs rotation.
+    """
+    if not events:
+        return False
+    try:
+        cutoff = float(state.get("last_hop_done_at", 0) or 0)
+    except (TypeError, ValueError):
+        cutoff = 0.0
+    if cutoff <= 0:
+        try:
+            cutoff = float(state.get("last_hop", 0) or 0)
+        except (TypeError, ValueError):
+            cutoff = 0.0
+
+    stale_any = False
+    fresh_any = False
+    stale_sessions: list[str] = []
+    fresh_sessions: list[str] = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        try:
+            timestamp = float(event.get("timestamp", 0) or 0)
+        except (TypeError, ValueError):
+            timestamp = 0.0
+        sessions = _unique_session_ids(event.get("sessions"))
+        if cutoff > 0 and timestamp > 0 and timestamp <= cutoff:
+            stale_any = True
+            stale_sessions.extend(sessions)
+        else:
+            fresh_any = True
+            fresh_sessions.extend(sessions)
+    stale = _unique_session_ids(stale_sessions)
+    fresh = _unique_session_ids(fresh_sessions)
+
+    if stale_any:
+        if stale:
+            pending = _unique_session_ids(state.get("pending_sessions"))
+            keep = [sid for sid in pending if sid not in stale or sid in fresh]
+            state["pending_sessions"] = keep
+            legacy = str(state.get("pending_session", "") or "").strip()
+            if legacy in stale and legacy not in fresh:
+                state["pending_session"] = keep[-1] if keep else ""
+            elif not legacy and keep:
+                state["pending_session"] = keep[-1]
+            _queue_auto_resume(state, "", stale)
+            append_log(
+                GUARD_LOG_FILE,
+                "[auto-resume] wall logged before rotation completed — "
+                f"queued continue on current identity for {', '.join(stale)}",
+            )
+        elif not fresh_any:
+            # Stale wall line had no session ID: fall back to latest session.
+            _queue_auto_resume(state, "", [])
+            append_log(
+                GUARD_LOG_FILE,
+                "[auto-resume] stale wall without session ID — queued latest session on current identity",
+            )
+    return fresh_any
 
 
 def _next_cooldown(state: dict, now: float) -> int:
@@ -617,8 +773,10 @@ def _rotate(
             cd = _mark_failed_attempt(state, now)
             append_log(GUARD_LOG_FILE, f"Tor rotation failed: {msg} (retry in {cd}s)")
             return
-        cd = _next_cooldown(state, time.time())
+        done_at = time.time()
+        cd = _next_cooldown(state, done_at)
         state["last_hop"] = int(now)
+        state["last_hop_done_at"] = done_at
         state["hops"] = int(state.get("hops", 0) or 0) + 1
         state["suppress_wall_until"] = 0.0
         state["pending_session"] = ""
@@ -646,8 +804,10 @@ def _rotate(
             cd = _mark_failed_attempt(state, now)
             append_log(GUARD_LOG_FILE, f"Custom proxy rotation failed: {msg} (retry in {cd}s)")
             return
-        cd = _next_cooldown(state, time.time())
+        done_at = time.time()
+        cd = _next_cooldown(state, done_at)
         state["last_hop"] = int(now)
+        state["last_hop_done_at"] = done_at
         state["hops"] = int(state.get("hops", 0) or 0) + 1
         state["suppress_wall_until"] = 0.0
         state["pending_session"] = ""
@@ -718,8 +878,10 @@ def _rotate(
                 new_v6 = cand
 
     if new_v6:
-        cd = _next_cooldown(state, time.time())
+        done_at = time.time()
+        cd = _next_cooldown(state, done_at)
         state["last_hop"] = int(now)
+        state["last_hop_done_at"] = done_at
         state["current"] = new_v6
         state["hops"] = int(state.get("hops", 0) or 0) + 1
         state["suppress_wall_until"] = 0.0
@@ -804,11 +966,13 @@ def main() -> int:
                 last_stored_cleanup = time.monotonic()
             with state_file_lock():
                 _reload_shared_fields(state)
-                wall = _read_new_log_bytes(state)
+                wall_events = _read_new_log_wall_events(state)
+                wall = _process_wall_events(state, wall_events)
                 _save_state_locked(state)
             now = time.time()
-            if not wall and not state.get("pending_wall"):
-                _dispatch_due_auto_resume(state, now)
+            # Per-session resume timers are independent of wall/cooldown state:
+            # a wall for another session must never hold back a due continue.
+            _dispatch_due_auto_resume(state, now)
             cooldown_until = float(state.get("cooldown_until", 0) or 0)
             # Respect both adaptive cooldown and the minimum interval since the
             # last hop (including manual UI hops that only update last_hop).
