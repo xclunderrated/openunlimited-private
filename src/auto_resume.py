@@ -438,11 +438,13 @@ def send_continue_via_api(
     return outcome == "ok", msg
 
 
+_GOAL_KEY_PREFIX = f"plugin:{'opencode.goal'.encode('utf-16-be').hex()}:session:"
+
+
 def _goal_storage_key(session_id: str) -> str:
     # OpenCode's built-in goal plugin stores state under
     # plugin:<utf16be hex of plugin id>:session:<sessionID>.
-    plugin_hex = "opencode.goal".encode("utf-16-be").hex()
-    return f"plugin:{plugin_hex}:session:{session_id}"
+    return f"{_GOAL_KEY_PREFIX}{session_id}"
 
 
 def get_goal_state(session_id: str) -> dict | None:
@@ -477,6 +479,49 @@ def get_goal_state(session_id: str) -> dict | None:
             except Exception:
                 pass
     return None
+
+
+def list_goal_states() -> list[tuple[str, dict]]:
+    """Read every /goal state row from OpenCode's storage table (read-only)."""
+    db_path = _opencode_db_path()
+    if not db_path.is_file():
+        return []
+    conn = None
+    rows: list[tuple[object, object]] = []
+    try:
+        conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=3.0)
+        cur = conn.cursor()
+        rows = cur.execute(
+            "SELECT key, value FROM kv WHERE substr(key, 1, ?) = ?",
+            (len(_GOAL_KEY_PREFIX), _GOAL_KEY_PREFIX),
+        ).fetchall()
+    except Exception:
+        return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    goals: list[tuple[str, dict]] = []
+    for key, value in rows or []:
+        try:
+            if isinstance(key, bytes):
+                key = key.decode("utf-8", errors="replace")
+            if not isinstance(key, str) or not key.startswith(_GOAL_KEY_PREFIX):
+                continue
+            session_id = key[len(_GOAL_KEY_PREFIX):]
+            if not session_id:
+                continue
+            if isinstance(value, bytes):
+                value = value.decode("utf-8", errors="replace")
+            data = json.loads(value)
+            if isinstance(data, dict):
+                goals.append((session_id, data))
+        except Exception:
+            continue
+    goals.sort(key=lambda item: item[0])
+    return goals
 
 
 def _goal_should_auto_resume(goal: dict | None) -> bool:
@@ -550,6 +595,37 @@ def resume_goal_if_needed(service: dict, session_id: str) -> str:
         return f"; {msg}" if ok else f"; note: {msg}"
     except Exception as exc:
         return f"; goal resume note: {exc}"
+
+
+def resume_all_paused_goals(service: dict, primary_session_id: str = "") -> str:
+    """Resume every safe-to-resume paused /goal across all OpenCode sessions."""
+    if not service or not service.get("url"):
+        return ""
+    notes: list[str] = []
+    seen: set[str] = set()
+
+    def attempt(session_id: str, goal: dict | None) -> None:
+        sid = str(session_id or "")
+        if not sid or sid in seen or not _goal_should_auto_resume(goal):
+            return
+        seen.add(sid)
+        try:
+            ok, msg = resume_goal_via_api(service, sid)
+        except Exception as exc:
+            ok, msg = False, f"/goal resume error for {sid[:8]}...: {exc}"
+        notes.append(msg if ok else f"goal note: {msg}")
+
+    try:
+        if primary_session_id:
+            attempt(primary_session_id, get_goal_state(primary_session_id))
+    except Exception as exc:
+        notes.append(f"goal state note: {exc}")
+    try:
+        for sid, goal in list_goal_states():
+            attempt(sid, goal)
+    except Exception as exc:
+        notes.append(f"goal scan note: {exc}")
+    return ("; " + "; ".join(notes)) if notes else ""
 
 
 def _find_running_resume(session_id: str = "") -> int | None:
@@ -727,11 +803,60 @@ def send_continue_keystroke() -> bool:
         return False
 
 
-def resume_active_session(preferred_session_id: str = "") -> tuple[bool, str]:
+def _session_activity_since(service: dict, session_id: str, since: float) -> str:
+    """Return why the target session no longer needs auto-resume, if any.
+
+    A manual user `continue` (or any other user message) after the wall was
+    queued makes the pending auto-resume redundant. Assistant output, error,
+    and idle marker rows alone do not prove the session was resumed. API/network
+    hiccups are treated as "no evidence" so real resumes are never blocked by
+    a failed probe.
+    """
+    if since <= 0:
+        return ""
+    try:
+        status, body, _ = _api_request(service, "GET", "/api/session/active", timeout=3.0)
+        if status == 200 and isinstance(body, dict):
+            active = body.get("data")
+            if isinstance(active, dict):
+                entry = active.get(session_id)
+                state = entry.get("type") if isinstance(entry, dict) else entry
+                if isinstance(state, str) and state.strip().lower() in (
+                    "running",
+                    "busy",
+                    "working",
+                ):
+                    return "is already running"
+    except Exception:
+        pass
+    try:
+        path = f"/api/session/{urllib.parse.quote(session_id, safe='')}/message"
+        status, body, _ = _api_request(service, "GET", path, timeout=5.0)
+        if status == 200 and isinstance(body, dict):
+            messages = body.get("data")
+            if isinstance(messages, list):
+                cutoff_ms = since * 1000.0
+                for item in messages:
+                    if not isinstance(item, dict):
+                        continue
+                    if str(item.get("type") or "").strip().lower() != "user":
+                        continue
+                    meta = item.get("time")
+                    created = meta.get("created") if isinstance(meta, dict) else None
+                    if isinstance(created, (int, float)) and created > cutoff_ms:
+                        return "has newer session activity"
+    except Exception:
+        pass
+    return ""
+
+
+def resume_active_session(preferred_session_id: str = "", since: float = 0.0) -> tuple[bool, str]:
     """Resume the active OpenCode session with a 'continue' prompt.
 
     `preferred_session_id` is the session that actually hit the quota wall when
     known (parsed from OpenCode's log); otherwise the newest session is used.
+    When `since` is set, skip the prompt if that session was already continued
+    or became active after the wall was queued.
     """
     if not is_auto_resume_enabled():
         return False, "Auto-resume is disabled."
@@ -740,9 +865,13 @@ def resume_active_session(preferred_session_id: str = "") -> tuple[bool, str]:
         if not acquired:
             return False, "auto-resume already in progress."
 
-        wait_left = _recently_dispatched()
-        if wait_left > 0.5:
-            return False, f"auto-resume dispatched recently; waiting {int(wait_left)}s"
+        # Guard-dispatched batches pass the queue timestamp (`since`) and must
+        # reach every stopped session immediately. The interval throttle only
+        # protects legacy callers that do not identify a specific batch.
+        if since <= 0:
+            wait_left = _recently_dispatched()
+            if wait_left > 0.5:
+                return False, f"auto-resume dispatched recently; waiting {int(wait_left)}s"
 
         oc = find_opencode_cli()
         service = discover_opencode_service()
@@ -769,10 +898,14 @@ def resume_active_session(preferred_session_id: str = "") -> tuple[bool, str]:
         #    queues the message into the exact session.
         if service and target_ids:
             for sid in target_ids:
+                if since > 0:
+                    activity = _session_activity_since(service, sid, since)
+                    if activity:
+                        return True, f"skipped auto-resume: session {sid[:8]}... {activity}"
                 outcome, msg = _prompt_session_via_api(service, sid)
                 details.append(msg)
                 if outcome == "ok":
-                    goal_note = resume_goal_if_needed(service, sid)
+                    goal_note = resume_all_paused_goals(service, sid)
                     _record_dispatch("api", sid)
                     return True, f"{msg}{goal_note}"
                 if outcome == "not_found":
@@ -797,8 +930,9 @@ def resume_active_session(preferred_session_id: str = "") -> tuple[bool, str]:
         # 2. Fallback: send keystroke to a visible/focused OpenCode window.
         if send_continue_keystroke():
             sid = sess[0] if sess else (target_ids[0] if target_ids else "")
+            goal_note = resume_all_paused_goals(service, sid) if service else ""
             _record_dispatch("keystroke", sid)
-            return True, "sent keystroke 'continue' to active OpenCode window"
+            return True, f"sent keystroke 'continue' to active OpenCode window{goal_note}"
 
         # 3. Fallback: run the CLI resume through the local WARP lane proxy.
         #    Never fall back to an unproxied CLI spawn (that only logs more quota walls).
@@ -830,7 +964,8 @@ def resume_active_session(preferred_session_id: str = "") -> tuple[bool, str]:
             else:
                 popen_kwargs["start_new_session"] = True
             proc = subprocess.Popen(cmd, **popen_kwargs)
+            goal_note = resume_all_paused_goals(service, sess_id) if service else ""
             _record_dispatch("cli", sess_id, proc.pid)
-            return True, f"dispatched proxied CLI resume to session {sess_id[:8]}... ({title or 'active'})"
+            return True, f"dispatched proxied CLI resume to session {sess_id[:8]}... ({title or 'active'}){goal_note}"
         except Exception as exc:
             return False, f"CLI resume attempt failed: {exc}"

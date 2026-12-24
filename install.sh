@@ -191,8 +191,9 @@ mkdir -p "$DEST/guard" "$DEST/keeper" "$DEST/lane"
 cat > "$DEST/lane/egress_mode.json" <<'JSON'
 {"mode": "warp", "warp_scope": "isolated", "custom_proxy": "127.0.0.1:10808", "custom_type": "socks5"}
 JSON
-# Auto-resume is opt-in on Linux; rotation/deep-reset still run automatically.
-[ -f "$DEST/lane/auto_resume.flag" ] || printf '0\n' > "$DEST/lane/auto_resume.flag"
+# Auto-resume is enabled by default on Linux; the guard waits 50 seconds after a
+# free-limit rotation before sending 'continue' to the stopped session.
+[ -f "$DEST/lane/auto_resume.flag" ] || printf '1\n' > "$DEST/lane/auto_resume.flag"
 ok "files installed in $DEST"
 
 # ---------------------------------------------------------------- sudoers for passwordless warp-cli + daemon start

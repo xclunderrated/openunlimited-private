@@ -35,19 +35,22 @@ class ZenGuardTests(unittest.TestCase):
             self.assertEqual(state["pending_session"], "ses_d7651d235ffeOqP1PL2GOdoVEb")
             self.assertGreater(state["offset"], 0)
 
-    def test_wall_during_suppression_clears_pending_session(self) -> None:
+    def test_repeat_wall_after_auto_resume_is_not_suppressed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "opencode.log"
             log.write_text(
                 "timestamp=x level=ERROR message=\"Free usage limit reached\" "
-                "sessionID=ses_old\n",
+                "sessionID=ses_repeat\n",
                 encoding="utf-8",
             )
             state = zg._default_state(0)
+            # Legacy persisted state may still hold a future suppression window;
+            # a genuine repeat wall after auto-resume must never be dropped.
             state["suppress_wall_until"] = 9_999_999_999.0
-            with mock.patch.object(zg, "OPENCODE_LOG_FILE", log):
-                self.assertFalse(zg._read_new_log_bytes(state))
-            self.assertEqual(state["pending_session"], "")
+            with mock.patch.object(zg, "OPENCODE_LOG_FILE", log), \
+                 mock.patch.object(zg, "_auto_resume_enabled", return_value=True):
+                self.assertTrue(zg._read_new_log_bytes(state))
+            self.assertEqual(state["pending_session"], "ses_repeat")
 
     def test_todays_free_messages_error_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,7 +127,36 @@ class ZenGuardTests(unittest.TestCase):
                 self.assertEqual(saved["hops_since_deep_reset"], 0)
                 self.assertEqual(saved["auto_deep_resets"], 1)
 
-    def test_rotate_passes_pending_session_to_auto_resume(self) -> None:
+    def test_rotate_queues_delayed_auto_resume_for_stopped_session(self) -> None:
+        proxy_chain = types.ModuleType("proxy_chain")
+        proxy_chain.get_egress_config = lambda: {"mode": "tor", "warp_scope": "isolated"}
+        tor_manager = types.ModuleType("tor_manager")
+        tor_manager.get_active_tor_target = lambda: True
+        tor_manager.rotate_tor_circuit = lambda: (True, "new circuit")
+        tor_manager.start_portable_tor = lambda: (True, "started")
+
+        state = zg._default_state()
+        state["pending_session"] = "ses_quota"
+        with mock.patch.dict(
+            sys.modules, {"proxy_chain": proxy_chain, "tor_manager": tor_manager}
+        ), mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg.time, "time", return_value=1000.0), \
+             mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
+            zg._rotate(state, None, "ses_quota")
+
+        dispatch.assert_not_called()
+        self.assertEqual(zg.AUTO_RESUME_DELAY_SECONDS, 50.0)
+        self.assertEqual(state["resume_session"], "ses_quota")
+        self.assertEqual(state["resume_due_at"], 1000.0 + 50.0)
+        self.assertEqual(state["pending_session"], "")
+        self.assertEqual(state["suppress_wall_until"], 0.0)
+        self.assertEqual(state["hops"], 1)
+        self.assertEqual(state["hops_since_deep_reset"], 1)
+
+    def test_rotate_skips_auto_resume_queue_when_disabled(self) -> None:
         proxy_chain = types.ModuleType("proxy_chain")
         proxy_chain.get_egress_config = lambda: {"mode": "tor", "warp_scope": "isolated"}
         tor_manager = types.ModuleType("tor_manager")
@@ -140,13 +172,122 @@ class ZenGuardTests(unittest.TestCase):
              mock.patch.object(zg, "append_log"), \
              mock.patch.object(zg, "_clear_stored_limit_errors"), \
              mock.patch.object(zg, "_auto_resume_enabled", return_value=False), \
+             mock.patch.object(zg.time, "time", return_value=1000.0), \
              mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
             zg._rotate(state, None, "ses_quota")
 
-        dispatch.assert_called_once_with("ses_quota")
+        dispatch.assert_not_called()
+        self.assertEqual(state["resume_session"], "")
+        self.assertEqual(state["resume_due_at"], 0.0)
         self.assertEqual(state["pending_session"], "")
-        self.assertEqual(state["hops"], 1)
-        self.assertEqual(state["hops_since_deep_reset"], 1)
+
+    def test_due_auto_resume_waits_full_delay_then_dispatches_once(self) -> None:
+        state = zg._default_state()
+        state["resume_session"] = "ses_stopped"
+        state["resume_due_at"] = 1000.0 + zg.AUTO_RESUME_DELAY_SECONDS
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "_save_state") as save_state, \
+             mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
+            self.assertFalse(zg._dispatch_due_auto_resume(state, now=1049.0))
+            dispatch.assert_not_called()
+            save_state.assert_not_called()
+            self.assertEqual(state["resume_session"], "ses_stopped")
+            self.assertEqual(state["resume_due_at"], 1050.0)
+
+            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1050.0))
+            dispatch.assert_called_once_with("ses_stopped", 1000.0)
+            self.assertEqual(state["resume_session"], "")
+            self.assertEqual(state["resume_due_at"], 0.0)
+            self.assertEqual(state["suppress_wall_until"], 0.0)
+            self.assertEqual(save_state.call_count, 1)
+
+            self.assertFalse(zg._dispatch_due_auto_resume(state, now=2000.0))
+            dispatch.assert_called_once_with("ses_stopped", 1000.0)
+
+    def test_dispatch_auto_resume_passes_queue_time_and_skips_when_already_continued(self) -> None:
+        calls = []
+        fake_mod = types.ModuleType("auto_resume")
+
+        def fake_resume(session_id: str = "", since: float = 0.0):
+            calls.append((session_id, since))
+            return True, "skipped auto-resume: session ses_x is already running"
+
+        fake_mod.resume_active_session = fake_resume
+        with mock.patch.dict(sys.modules, {"auto_resume": fake_mod}), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "append_log") as append_log, \
+             mock.patch.object(zg.time, "sleep"):
+            zg._dispatch_auto_resume("ses_x", 1000.0)
+
+        self.assertEqual(calls, [("ses_x", 1000.0)])
+        logged = " ".join(str(c.args[1]) for c in append_log.call_args_list if len(c.args) > 1)
+        self.assertIn("skipped", logged)
+        self.assertNotIn("Limit bypassed", logged)
+
+    def test_due_auto_resume_discards_schedule_when_disabled(self) -> None:
+        state = zg._default_state()
+        state["resume_session"] = "ses_stopped"
+        state["resume_due_at"] = 1050.0
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=False), \
+             mock.patch.object(zg, "_save_state") as save_state, \
+             mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
+            self.assertFalse(zg._dispatch_due_auto_resume(state, now=1050.0))
+        dispatch.assert_not_called()
+        save_state.assert_called_once()
+        self.assertEqual(state["resume_session"], "")
+        self.assertEqual(state["resume_due_at"], 0.0)
+
+    def test_new_wall_reschedules_resume_for_latest_stopped_session(self) -> None:
+        state = zg._default_state()
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg.time, "time", return_value=1000.0):
+            zg._queue_auto_resume(state, "ses_first")
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg.time, "time", return_value=1030.0):
+            zg._queue_auto_resume(state, "ses_second")
+        self.assertEqual(state["resume_session"], "ses_second")
+        self.assertEqual(state["resume_due_at"], 1080.0)
+
+    def test_second_wall_keeps_prior_queued_sessions_and_dispatch_times(self) -> None:
+        state = zg._default_state()
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg.time, "time", return_value=1000.0):
+            zg._queue_auto_resume(state, "ses_first")
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg.time, "time", return_value=1030.0):
+            zg._queue_auto_resume(state, "ses_second")
+
+        self.assertEqual(state["resume_sessions"], ["ses_first", "ses_second"])
+        self.assertEqual(
+            state["resume_queued_at"],
+            {"ses_first": 1000.0, "ses_second": 1030.0},
+        )
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
+            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1080.0))
+        self.assertEqual(
+            dispatch.call_args_list,
+            [mock.call("ses_first", 1000.0), mock.call("ses_second", 1030.0)],
+        )
+        self.assertEqual(state["resume_queued_at"], {})
+
+    def test_repeat_wall_for_queued_session_refreshes_its_queue_time(self) -> None:
+        state = zg._default_state()
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg.time, "time", return_value=1000.0):
+            zg._queue_auto_resume(state, "ses_first")
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg.time, "time", return_value=1030.0):
+            zg._queue_auto_resume(state, "ses_first")
+        self.assertEqual(state["resume_sessions"], ["ses_first"])
+        self.assertEqual(state["resume_queued_at"], {"ses_first": 1030.0})
 
     def test_no_wall_suppression_when_auto_resume_is_disabled(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -164,13 +305,9 @@ class ZenGuardTests(unittest.TestCase):
                 )
                 self.assertTrue(zg._read_new_log_bytes(state))
 
-    def test_wall_suppression_window_stays_when_auto_resume_is_enabled(self) -> None:
+    def test_no_wall_suppression_even_when_auto_resume_is_enabled(self) -> None:
         with mock.patch.object(zg, "_auto_resume_enabled", return_value=True):
-            until = zg._self_resume_suppress_until()
-        self.assertGreater(until, zg.time.time())
-        self.assertLessEqual(
-            until, zg.time.time() + zg.SELF_RESUME_SUPPRESS_SECONDS + 1.0
-        )
+            self.assertEqual(zg._self_resume_suppress_until(), 0.0)
 
     def test_unexpected_rotation_error_keeps_wall_queued(self) -> None:
         state = zg._default_state()
@@ -210,6 +347,65 @@ class ZenGuardTests(unittest.TestCase):
         # Once before the hop (wall triggers cleanup) and once after it finishes.
         self.assertEqual(clear.call_count, 2)
         self.assertEqual(state["suppress_wall_until"], 0.0)
+
+    def test_wall_chunk_records_all_stopped_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "opencode.log"
+            log.write_text(
+                'level=ERROR cause="Free usage limit reached" sessionID=ses_one\n'
+                'level=ERROR cause="Free usage limit reached" sessionID=ses_two\n',
+                encoding="utf-8",
+            )
+            state = zg._default_state(0)
+            with mock.patch.object(zg, "OPENCODE_LOG_FILE", log):
+                self.assertTrue(zg._read_new_log_bytes(state))
+            self.assertEqual(state.get("pending_sessions"), ["ses_one", "ses_two"])
+            self.assertEqual(state["pending_session"], "ses_two")
+
+    def test_rotate_queues_auto_resume_for_all_stopped_sessions(self) -> None:
+        proxy_chain = types.ModuleType("proxy_chain")
+        proxy_chain.get_egress_config = lambda: {"mode": "tor", "warp_scope": "isolated"}
+        tor_manager = types.ModuleType("tor_manager")
+        tor_manager.get_active_tor_target = lambda: True
+        tor_manager.rotate_tor_circuit = lambda: (True, "new circuit")
+        tor_manager.start_portable_tor = lambda: (True, "started")
+
+        state = zg._default_state()
+        state["pending_session"] = "ses_two"
+        state["pending_sessions"] = ["ses_one", "ses_two"]
+        with mock.patch.dict(
+            sys.modules, {"proxy_chain": proxy_chain, "tor_manager": tor_manager}
+        ), mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg.time, "time", return_value=1000.0):
+            zg._rotate(state, None, "ses_two", ["ses_one", "ses_two"])
+
+        self.assertEqual(state.get("resume_sessions"), ["ses_one", "ses_two"])
+        self.assertEqual(state["resume_session"], "ses_two")
+        self.assertEqual(state["resume_due_at"], 1050.0)
+        self.assertEqual(state.get("pending_sessions"), [])
+
+    def test_due_auto_resume_dispatches_all_queued_sessions(self) -> None:
+        state = zg._default_state()
+        state["resume_sessions"] = ["ses_one", "ses_two"]
+        state["resume_session"] = "ses_two"
+        state["resume_due_at"] = 1050.0
+        with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "_save_state") as save_state, \
+             mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
+            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1050.0))
+
+        self.assertEqual(
+            dispatch.call_args_list,
+            [mock.call("ses_one", 1000.0), mock.call("ses_two", 1000.0)],
+        )
+        self.assertEqual(state["resume_sessions"], [])
+        self.assertEqual(state["resume_session"], "")
+        self.assertEqual(state["resume_due_at"], 0.0)
+        self.assertEqual(state["suppress_wall_until"], 0.0)
+        save_state.assert_called_once()
 
 
 if __name__ == "__main__":

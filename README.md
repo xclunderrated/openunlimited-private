@@ -22,7 +22,7 @@ What `install.sh` sets up:
 
 - **Cloudflare WARP** in isolated proxy mode (MASQUE, SOCKS5 on `127.0.0.1:40000`), with passwordless `warp-cli` for the user services via `/etc/sudoers.d/opencode-unlimited`.
 - **`opencode-unlimited-keeper`** (user service): keeps WARP healthy and serves the local lane proxy on `127.0.0.1:41987`, pinning `opencode.ai` to a rotating Cloudflare edge.
-- **`opencode-unlimited-guard`** (user service): watches the OpenCode log for quota walls (including "You've used today's free messages."), rotates the WARP identity, rerolls the edge, clears stale `provider.free-limit` error records from `opencode.db`, and deep-resets caches. Auto-resume is **off by default** on Linux (enable with `echo 1 > ~/.local/share/opencode-unlimited/lane/auto_resume.flag`, disable with `echo 0 > ...`).
+- **`opencode-unlimited-guard`** (user service): watches the OpenCode log for quota walls (including "You've used today's free messages."), rotates the WARP identity, rerolls the edge, clears stale `provider.free-limit` error records from `opencode.db`, and deep-resets caches. Auto-resume is **enabled by default** on Linux: 50 seconds after a free-limit rotation it sends `continue` to the session that hit the limit and resumes any paused `/goal` interrupted by the failure or a server restart (disable with `echo 0 > ~/.local/share/opencode-unlimited/lane/auto_resume.flag`, re-enable with `echo 1 > ...`).
 - **`~/.local/bin/opencode`** shim: launches the real binary through the lane proxy with a fresh machine-id inside a private mount namespace.
 
 Helpers:

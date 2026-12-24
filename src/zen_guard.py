@@ -34,7 +34,8 @@ QUIET_RESET_SECONDS = 900
 MAX_HOP_TRIES = 4
 BLACKLIST_MAX = 200
 MAX_READ_BYTES = 50_000_000
-SELF_RESUME_SUPPRESS_SECONDS = 15.0
+SELF_RESUME_SUPPRESS_SECONDS = 0.0
+AUTO_RESUME_DELAY_SECONDS = 50.0
 AUTO_DEEP_RESET_EVERY = 2
 STORED_CLEANUP_INTERVAL_SECONDS = 120
 _SESSION_ID_RE = re.compile(
@@ -57,7 +58,30 @@ def _default_state(offset: int = 0) -> dict:
         "wall_streak": 0,
         "suppress_wall_until": 0.0,
         "pending_session": "",
+        "pending_sessions": [],
+        "resume_due_at": 0.0,
+        "resume_session": "",
+        "resume_sessions": [],
+        "resume_queued_at": {},
     }
+
+
+def _unique_session_ids(values: object) -> list[str]:
+    """Normalize one or many session IDs into an ordered, deduplicated list."""
+    if isinstance(values, str):
+        raw: list[object] = [values]
+    elif isinstance(values, (list, tuple)):
+        raw = list(values)
+    else:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        sid = str(item or "").strip()
+        if sid and sid not in seen:
+            seen.add(sid)
+            out.append(sid)
+    return out
 
 
 def _log_size() -> int:
@@ -152,6 +176,7 @@ def _reload_shared_fields(state: dict) -> None:
             "current",
             "pending_wall",
             "pending_session",
+            "pending_sessions",
         ):
             if key in disk:
                 state[key] = disk[key]
@@ -261,12 +286,10 @@ def _self_resume_suppress_until() -> float:
     request exists, so suppressing a real wall in the seconds after a rotation
     would drop it and leave the user stuck at the limit banner.
     """
-    if not _auto_resume_enabled():
-        return 0.0
-    return time.time() + SELF_RESUME_SUPPRESS_SECONDS
+    return 0.0
 
 
-def _dispatch_auto_resume(session_id: str = "") -> None:
+def _dispatch_auto_resume(session_id: str = "", queued_at: float = 0.0) -> None:
     """Dispatch 'continue' to the active OpenCode session after a successful rotation."""
     try:
         from auto_resume import resume_active_session
@@ -277,14 +300,136 @@ def _dispatch_auto_resume(session_id: str = "") -> None:
         # busy cleaning up the failed request (retries are idempotent).
         for attempt in range(1, 3):
             time.sleep(1.0 if attempt == 1 else 2.0)
-            ok, res_msg = resume_active_session(session_id)
+            ok, res_msg = resume_active_session(session_id, since=queued_at)
             if ok:
-                append_log(GUARD_LOG_FILE, f"[auto-resume] Limit bypassed -> {res_msg}")
+                if res_msg.lower().startswith("skipped"):
+                    append_log(GUARD_LOG_FILE, f"[auto-resume] skipped: {res_msg}")
+                else:
+                    append_log(GUARD_LOG_FILE, f"[auto-resume] Limit bypassed -> {res_msg}")
                 return
             last_msg = res_msg
         append_log(GUARD_LOG_FILE, f"[auto-resume] Limit bypassed -> failed: {last_msg}")
     except Exception as exc:
         append_log(GUARD_LOG_FILE, f"[auto-resume] note: {exc}")
+
+
+def _queue_auto_resume(
+    state: dict,
+    session_id: str = "",
+    session_ids: list[str] | None = None,
+) -> None:
+    """Schedule 'continue' for every stopped session after the post-limit wait."""
+    if not _auto_resume_enabled():
+        state["resume_due_at"] = 0.0
+        state["resume_session"] = ""
+        state["resume_sessions"] = []
+        state["resume_queued_at"] = {}
+        return
+    now = time.time()
+    sid = str(session_id or "").strip()
+    source = session_ids if session_ids is not None else state.get("pending_sessions")
+    new_targets = _unique_session_ids(source)
+    if sid:
+        if sid in new_targets:
+            new_targets = [existing for existing in new_targets if existing != sid]
+        new_targets.append(sid)
+
+    try:
+        previous_due = float(state.get("resume_due_at", 0) or 0)
+    except Exception:
+        previous_due = 0.0
+    previous_targets: list[str] = []
+    previous_times: dict[str, float] = {}
+    if previous_due > 0:
+        previous_targets = _unique_session_ids(state.get("resume_sessions"))
+        legacy = str(state.get("resume_session", "") or "").strip()
+        if legacy:
+            previous_targets = _unique_session_ids(previous_targets + [legacy])
+        raw_times = state.get("resume_queued_at")
+        if isinstance(raw_times, dict):
+            for key, value in raw_times.items():
+                try:
+                    stamp = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if stamp > 0:
+                    previous_times[str(key)] = stamp
+        fallback_time = max(0.0, previous_due - AUTO_RESUME_DELAY_SECONDS)
+        if fallback_time > 0:
+            for target in previous_targets:
+                previous_times.setdefault(target, fallback_time)
+
+    # A second wall while a resume batch is waiting must not drop sessions
+    # from the first batch. Keep earlier targets and refresh the timestamp for
+    # any session that just hit a new wall.
+    targets = _unique_session_ids(previous_targets + new_targets)
+    queued_at: dict[str, float] = {}
+    for target in targets:
+        if target in new_targets:
+            queued_at[target] = now
+        else:
+            try:
+                stamp = float(previous_times.get(target, 0) or 0)
+            except (TypeError, ValueError):
+                stamp = 0.0
+            queued_at[target] = stamp or now
+    primary = sid or (new_targets[-1] if new_targets else (targets[-1] if targets else ""))
+    state["resume_sessions"] = targets
+    state["resume_session"] = primary
+    state["resume_due_at"] = now + AUTO_RESUME_DELAY_SECONDS
+    state["resume_queued_at"] = queued_at
+    if len(targets) > 1:
+        target = f"{len(targets)} sessions ({', '.join(targets)})"
+    elif targets:
+        target = f"session {targets[0]}"
+    else:
+        target = "latest session"
+    append_log(
+        GUARD_LOG_FILE,
+        f"[auto-resume] waiting {int(AUTO_RESUME_DELAY_SECONDS)}s before sending 'continue' to {target}",
+    )
+
+
+def _dispatch_due_auto_resume(state: dict, now: float | None = None) -> bool:
+    """Send the queued 'continue' once the post-limit wait has elapsed."""
+    at = time.time() if now is None else float(now)
+    try:
+        due = float(state.get("resume_due_at", 0) or 0)
+    except Exception:
+        due = 0.0
+    if due <= 0 or at < due:
+        return False
+    session_id = str(state.get("resume_session", "") or "").strip()
+    targets = _unique_session_ids(state.get("resume_sessions"))
+    if session_id and session_id not in targets:
+        targets.append(session_id)
+    if not targets:
+        # No session ID was captured: resume the latest session.
+        targets = [""]
+    queued_at = max(0.0, due - AUTO_RESUME_DELAY_SECONDS)
+    raw_queued_at = state.get("resume_queued_at")
+    queue_times: dict[str, float] = {}
+    if isinstance(raw_queued_at, dict):
+        for key, value in raw_queued_at.items():
+            try:
+                stamp = float(value)
+            except (TypeError, ValueError):
+                continue
+            if stamp > 0:
+                queue_times[str(key)] = stamp
+    state["resume_due_at"] = 0.0
+    state["resume_session"] = ""
+    state["resume_sessions"] = []
+    state["resume_queued_at"] = {}
+    state["suppress_wall_until"] = 0.0
+    enabled = _auto_resume_enabled()
+    _save_state(state)
+    if not enabled:
+        return False
+    for target in targets:
+        target_queued_at = queue_times.get(target, queued_at)
+        _dispatch_auto_resume(target, target_queued_at)
+    return True
 
 
 def _blacklist_add(state: dict, addr: str) -> None:
@@ -366,25 +511,28 @@ def _read_new_log_bytes(state: dict) -> bool:
                 if not any(p in line_lower for p in wall_patterns):
                     continue
                 wall = True
-                match = _SESSION_ID_RE.search(line)
-                if match:
+                for match in _SESSION_ID_RE.finditer(line):
                     wall_sessions.append(match.group(1))
-            if wall and not wall_sessions:
-                matches = _SESSION_ID_RE.findall(chunk)
-                if matches:
-                    wall_sessions.append(matches[-1])
             if wall:
-                state["pending_session"] = wall_sessions[-1] if wall_sessions else ""
+                new_sessions = _unique_session_ids(wall_sessions)
+                if not new_sessions:
+                    matches = _SESSION_ID_RE.findall(chunk)
+                    if matches:
+                        new_sessions = [matches[-1]]
+                existing = _unique_session_ids(state.get("pending_sessions"))
+                legacy = str(state.get("pending_session", "") or "").strip()
+                if legacy and state.get("pending_wall"):
+                    existing = _unique_session_ids(existing + [legacy])
+                # A second wall arriving before the queued rotation runs must
+                # keep every stopped session, not overwrite earlier ones.
+                merged = _unique_session_ids(existing + new_sessions)
+                state["pending_sessions"] = merged
+                if merged:
+                    state["pending_session"] = merged[-1]
         except OSError:
             pass
 
     state["offset"] = size
-    if wall and time.time() < float(state.get("suppress_wall_until", 0.0) or 0.0):
-        # Ignore quota lines emitted by our own freshly dispatched auto-resume
-        # CLI within the suppression window; offset already advanced so the
-        # stale log line cannot trigger a second rotation later.
-        wall = False
-        state["pending_session"] = ""
     return wall
 
 
@@ -410,8 +558,25 @@ def _mark_failed_attempt(state: dict, now: float) -> int:
     return cooldown
 
 
-def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
+def _rotate(
+    state: dict,
+    warp_bin: str | None,
+    session_id: str = "",
+    session_ids: list[str] | None = None,
+) -> None:
     now = time.time()
+    if session_ids is not None:
+        targets = _unique_session_ids(session_ids)
+    else:
+        targets = _unique_session_ids(state.get("pending_sessions"))
+        legacy = str(state.get("pending_session", "") or "").strip()
+        if legacy and (state.get("pending_wall") or not targets):
+            targets = _unique_session_ids(targets + [legacy])
+    sid = str(session_id or "").strip()
+    if sid:
+        if sid in targets:
+            targets = [existing for existing in targets if existing != sid]
+        targets.append(sid)
 
     # A stored limit error can keep the UI banner stuck even after the network
     # identity rotates; strip those records as soon as a wall triggers.
@@ -455,14 +620,15 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         cd = _next_cooldown(state, time.time())
         state["last_hop"] = int(now)
         state["hops"] = int(state.get("hops", 0) or 0) + 1
-        state["suppress_wall_until"] = _self_resume_suppress_until()
+        state["suppress_wall_until"] = 0.0
         state["pending_session"] = ""
+        state["pending_sessions"] = []
+        _queue_auto_resume(state, sid, targets)
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Tor rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
         # A client retry can store a fresh limit error while the hop is in flight.
         _clear_stored_limit_errors()
         _maybe_auto_deep_reset(state)
-        _dispatch_auto_resume(session_id)
         return
 
     # 2. Custom Proxy mode: cycle proxy node in pool
@@ -483,13 +649,14 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         cd = _next_cooldown(state, time.time())
         state["last_hop"] = int(now)
         state["hops"] = int(state.get("hops", 0) or 0) + 1
-        state["suppress_wall_until"] = _self_resume_suppress_until()
+        state["suppress_wall_until"] = 0.0
         state["pending_session"] = ""
+        state["pending_sessions"] = []
+        _queue_auto_resume(state, sid, targets)
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Custom proxy rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
         _clear_stored_limit_errors()
         _maybe_auto_deep_reset(state)
-        _dispatch_auto_resume(session_id)
         return
 
     # 3. WARP / Clean Endpoint mode: verify WARP health before rotating its /64
@@ -555,8 +722,10 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         state["last_hop"] = int(now)
         state["current"] = new_v6
         state["hops"] = int(state.get("hops", 0) or 0) + 1
-        state["suppress_wall_until"] = _self_resume_suppress_until()
+        state["suppress_wall_until"] = 0.0
         state["pending_session"] = ""
+        state["pending_sessions"] = []
+        _queue_auto_resume(state, sid, targets)
         _save_state(state)
         append_log(
             GUARD_LOG_FILE,
@@ -570,7 +739,6 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         # A client retry can store a fresh limit error while the hop is in flight.
         _clear_stored_limit_errors()
         _maybe_auto_deep_reset(state)
-        _dispatch_auto_resume(session_id)
     else:
         cd = _mark_failed_attempt(state, time.time())
         append_log(
@@ -579,10 +747,18 @@ def _rotate(state: dict, warp_bin: str | None, session_id: str = "") -> None:
         )
 
 
-def _attempt_rotation(state: dict, warp_bin: str | None, session_id: str = "") -> None:
+def _attempt_rotation(
+    state: dict,
+    warp_bin: str | None,
+    session_id: str = "",
+    session_ids: list[str] | None = None,
+) -> None:
     """Rotate once; if anything unexpected raises, keep the wall queued for retry."""
     try:
-        _rotate(state, warp_bin, session_id)
+        if session_ids is None:
+            _rotate(state, warp_bin, session_id)
+        else:
+            _rotate(state, warp_bin, session_id, session_ids)
     except Exception as exc:
         append_log(GUARD_LOG_FILE, f"rotation error: {exc}")
         cd = _mark_failed_attempt(state, time.time())
@@ -631,6 +807,8 @@ def main() -> int:
                 wall = _read_new_log_bytes(state)
                 _save_state_locked(state)
             now = time.time()
+            if not wall and not state.get("pending_wall"):
+                _dispatch_due_auto_resume(state, now)
             cooldown_until = float(state.get("cooldown_until", 0) or 0)
             # Respect both adaptive cooldown and the minimum interval since the
             # last hop (including manual UI hops that only update last_hop).
@@ -651,10 +829,15 @@ def main() -> int:
                         f"wall seen but in cooldown ({int(cooldown_until - now)}s left) — will rotate when cooldown ends",
                     )
                 continue
-            pending_session = str(state.get("pending_session", "") or "")
+            pending_session = str(state.get("pending_session", "") or "").strip()
+            pending_sessions = _unique_session_ids(state.get("pending_sessions"))
+            if pending_session and pending_session not in pending_sessions:
+                pending_sessions.append(pending_session)
+            if not pending_session and pending_sessions:
+                pending_session = pending_sessions[-1]
             state["pending_wall"] = False
             _save_state(state)
-            _attempt_rotation(state, warp_bin, pending_session)
+            _attempt_rotation(state, warp_bin, pending_session, pending_sessions)
         except Exception as exc:
             append_log(GUARD_LOG_FILE, f"guard error: {exc}")
 

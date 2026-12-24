@@ -104,6 +104,7 @@ class AutoResumeTests(unittest.TestCase):
                  "status": "paused",
                  "reason": "The session failed: Free usage limit reached.",
              }), \
+             mock.patch.object(ar, "list_goal_states", return_value=[]), \
              mock.patch.object(ar, "_api_request", side_effect=fake_api_request), \
              mock.patch.object(ar, "_get_or_create_message_id", return_value="msg_testid"), \
              mock.patch.object(ar, "_clear_pending_message"), \
@@ -179,6 +180,206 @@ class AutoResumeTests(unittest.TestCase):
         self.assertEqual(req.call_count, 2)
         self.assertIn("resumed /goal", msg)
 
+    def test_list_goal_states_finds_every_session_goal_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "opencode.db"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+            rows = [
+                (ar._goal_storage_key("ses_one"), {"id": "g1", "status": "paused", "reason": "The session failed: quota"}),
+                (ar._goal_storage_key("ses_two"), {"id": "g2", "status": "active"}),
+                ("plugin:deadbeef:session:ses_other", {"id": "g3", "status": "paused"}),
+                (ar._goal_storage_key("ses_bad"), "not json"),
+            ]
+            conn.executemany(
+                "INSERT INTO kv (key, value) VALUES (?, ?)",
+                [(key, json.dumps(value) if not isinstance(value, str) else value) for key, value in rows],
+            )
+            conn.commit()
+            conn.close()
+            with mock.patch.object(ar, "_opencode_db_path", return_value=db):
+                goals = ar.list_goal_states()
+        self.assertEqual(
+            goals,
+            [
+                ("ses_one", {"id": "g1", "status": "paused", "reason": "The session failed: quota"}),
+                ("ses_two", {"id": "g2", "status": "active"}),
+            ],
+        )
+
+    def test_resume_all_paused_goals_resumes_every_safe_goal_and_skips_others(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "opencode.db"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+            rows = [
+                ("ses_one", {"status": "paused", "reason": "The session failed: Free usage limit reached."}),
+                ("ses_two", {"status": "paused", "reason": "The server restarted while the goal was active"}),
+                ("ses_three", {"status": "paused", "reason": "Stopped by the user"}),
+                ("ses_four", {"status": "paused", "reason": "Paused by the user"}),
+                ("ses_five", {"status": "paused", "reason": "The goal stopped after an error"}),
+                ("ses_six", {"status": "active"}),
+                ("ses_seven", {"status": "complete"}),
+                ("ses_eight", {"status": "paused", "reason": "Reached the limit of 50 rounds"}),
+            ]
+            conn.executemany(
+                "INSERT INTO kv (key, value) VALUES (?, ?)",
+                [(ar._goal_storage_key(sid), json.dumps(goal)) for sid, goal in rows],
+            )
+            conn.commit()
+            conn.close()
+            resumed = []
+
+            def fake_resume(service, sid):
+                resumed.append(sid)
+                return True, f"resumed /goal for session {sid[:8]}..."
+
+            service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+            with mock.patch.object(ar, "_opencode_db_path", return_value=db), \
+                 mock.patch.object(ar, "resume_goal_via_api", side_effect=fake_resume):
+                note = ar.resume_all_paused_goals(service)
+
+        self.assertEqual(set(resumed), {"ses_one", "ses_two", "ses_five"})
+        self.assertEqual(len(resumed), 3)
+        self.assertIn("resumed /goal", note)
+        self.assertNotIn("ses_three", note)
+        self.assertNotIn("ses_eight", note)
+
+    def test_resume_active_session_resumes_paused_goals_from_other_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "opencode.db"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+            goal = {"id": "g_other", "status": "paused", "reason": "The session failed: quota"}
+            conn.execute(
+                "INSERT INTO kv (key, value) VALUES (?, ?)",
+                (ar._goal_storage_key("ses_other"), json.dumps(goal)),
+            )
+            conn.commit()
+            conn.close()
+            calls = []
+
+            def fake_api_request(service, method, path, payload=None, timeout=5.0):
+                calls.append((method, path, payload))
+                return 204, None, ""
+
+            service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+            with mock.patch.object(ar, "_opencode_db_path", return_value=db), \
+                 mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+                 mock.patch.object(ar, "is_auto_resume_enabled", return_value=True), \
+                 mock.patch.object(ar, "get_latest_session_via_api", return_value=(
+                     "ses_target", "/tmp", "Target"
+                 )), \
+                 mock.patch.object(ar, "get_latest_session_info", return_value=None), \
+                 mock.patch.object(ar, "_api_request", side_effect=fake_api_request), \
+                 mock.patch.object(ar, "_get_or_create_message_id", return_value="msg_testid"), \
+                 mock.patch.object(ar, "_clear_pending_message"), \
+                 mock.patch.object(ar, "_recently_dispatched", return_value=0.0), \
+                 mock.patch.object(ar, "_record_dispatch") as record, \
+                 mock.patch.object(ar, "named_mutex_lock", side_effect=_fake_mutex_lock):
+                ok, msg = ar.resume_active_session("ses_target")
+
+        self.assertTrue(ok)
+        self.assertIn("resumed /goal", msg)
+        goal_calls = [
+            (path, payload) for _, path, payload in calls
+            if "/api/session/ses_other/command" in path
+        ]
+        self.assertEqual(len(goal_calls), 1)
+        self.assertEqual(goal_calls[0][1], {"name": "goal", "text": "resume", "delivery": "steer"})
+        record.assert_called_once_with("api", "ses_target")
+
+    def test_keystroke_fallback_also_resumes_paused_goals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "opencode.db"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+            goal = {"id": "g1", "status": "paused", "reason": "The session failed: quota"}
+            conn.execute(
+                "INSERT INTO kv (key, value) VALUES (?, ?)",
+                (ar._goal_storage_key("ses_target"), json.dumps(goal)),
+            )
+            conn.commit()
+            conn.close()
+            calls = []
+
+            def fake_api_request(service, method, path, payload=None, timeout=5.0):
+                calls.append((method, path, payload))
+                return 204, None, ""
+
+            service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+            with mock.patch.object(ar, "_opencode_db_path", return_value=db), \
+                 mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+                 mock.patch.object(ar, "is_auto_resume_enabled", return_value=True), \
+                 mock.patch.object(ar, "get_latest_session_via_api", return_value=(
+                     "ses_target", "/tmp", "Target"
+                 )), \
+                 mock.patch.object(ar, "get_latest_session_info", return_value=None), \
+                 mock.patch.object(ar, "_prompt_session_via_api", return_value=(
+                     "permanent", "OpenCode API rejected 'continue'"
+                 )), \
+                 mock.patch.object(ar, "_api_request", side_effect=fake_api_request), \
+                 mock.patch.object(ar, "send_continue_keystroke", return_value=True), \
+                 mock.patch.object(ar, "_recently_dispatched", return_value=0.0), \
+                 mock.patch.object(ar, "_record_dispatch") as record, \
+                 mock.patch.object(ar, "named_mutex_lock", side_effect=_fake_mutex_lock):
+                ok, msg = ar.resume_active_session("ses_target")
+
+        self.assertTrue(ok)
+        self.assertIn("keystroke", msg)
+        self.assertIn("resumed /goal", msg)
+        self.assertTrue(any("/api/session/ses_target/command" in path for _, path, _ in calls))
+        record.assert_called_once_with("keystroke", "ses_target")
+
+    def test_cli_fallback_also_resumes_paused_goals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "opencode.db"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+            goal = {"id": "g1", "status": "paused", "reason": "The session failed: quota"}
+            conn.execute(
+                "INSERT INTO kv (key, value) VALUES (?, ?)",
+                (ar._goal_storage_key("ses_target"), json.dumps(goal)),
+            )
+            conn.commit()
+            conn.close()
+            calls = []
+
+            def fake_api_request(service, method, path, payload=None, timeout=5.0):
+                calls.append((method, path, payload))
+                return 204, None, ""
+
+            class FakeProc:
+                pid = 4321
+
+            service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+            with mock.patch.object(ar, "_opencode_db_path", return_value=db), \
+                 mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+                 mock.patch.object(ar, "is_auto_resume_enabled", return_value=True), \
+                 mock.patch.object(ar, "get_latest_session_via_api", return_value=(
+                     "ses_target", "/tmp", "Target"
+                 )), \
+                 mock.patch.object(ar, "get_latest_session_info", return_value=None), \
+                 mock.patch.object(ar, "_prompt_session_via_api", return_value=(
+                     "unreachable", "OpenCode API error"
+                 )), \
+                 mock.patch.object(ar, "_api_request", side_effect=fake_api_request), \
+                 mock.patch.object(ar, "send_continue_keystroke", return_value=False), \
+                 mock.patch.object(ar, "find_opencode_cli", return_value="/usr/bin/opencode"), \
+                 mock.patch.object(ar, "_find_running_resume", return_value=None), \
+                 mock.patch.object(ar.subprocess, "Popen", return_value=FakeProc()) as popen, \
+                 mock.patch.object(ar, "_recently_dispatched", return_value=0.0), \
+                 mock.patch.object(ar, "_record_dispatch") as record, \
+                 mock.patch.object(ar, "named_mutex_lock", side_effect=_fake_mutex_lock):
+                ok, msg = ar.resume_active_session("ses_target")
+
+        self.assertTrue(ok)
+        self.assertIn("dispatched proxied CLI resume", msg)
+        self.assertIn("resumed /goal", msg)
+        popen.assert_called_once()
+        self.assertTrue(any("/api/session/ses_target/command" in path for _, path, _ in calls))
+        record.assert_called_once_with("cli", "ses_target", 4321)
+
     def test_discover_service_prefers_credentials_from_same_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state.json"
@@ -216,6 +417,7 @@ class AutoResumeTests(unittest.TestCase):
              )), \
              mock.patch.object(ar, "get_latest_session_info", return_value=None), \
              mock.patch.object(ar, "get_goal_state", return_value=None), \
+             mock.patch.object(ar, "list_goal_states", return_value=[]), \
              mock.patch.object(ar, "_api_request", side_effect=fake_api_request), \
              mock.patch.object(ar, "_get_or_create_message_id", return_value="msg_testid"), \
              mock.patch.object(ar, "_clear_pending_message"), \
@@ -228,6 +430,208 @@ class AutoResumeTests(unittest.TestCase):
         self.assertIn("/api/session/ses_preferred/prompt", paths[0])
         self.assertTrue(any("/api/session/ses_latest/prompt" in p for p in paths))
         record.assert_called_once_with("api", "ses_latest")
+
+    def test_manual_continue_after_queue_skips_duplicate_api_prompt(self) -> None:
+        calls = []
+
+        def fake_api_request(service, method, path, payload=None, timeout=5.0):
+            calls.append((method, path, payload))
+            if path == "/api/session/active":
+                return 200, {"data": {}}, ""
+            if path.endswith("/message"):
+                return 200, {
+                    "data": [
+                        {
+                            "id": "msg_user_continue",
+                            "type": "user",
+                            "time": {"created": 1798099056635},
+                        }
+                    ]
+                }, ""
+            if path.endswith("/prompt"):
+                return 204, None, ""
+            return 200, {"data": []}, ""
+
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(ar, "is_auto_resume_enabled", return_value=True), \
+             mock.patch.object(ar, "get_latest_session_via_api", return_value=(
+                 "ses_target", "/tmp", "Target"
+             )), \
+             mock.patch.object(ar, "get_latest_session_info", return_value=None), \
+             mock.patch.object(ar, "get_goal_state", return_value=None), \
+             mock.patch.object(ar, "list_goal_states", return_value=[]), \
+             mock.patch.object(ar, "_api_request", side_effect=fake_api_request), \
+             mock.patch.object(ar, "_get_or_create_message_id", return_value="msg_testid"), \
+             mock.patch.object(ar, "_clear_pending_message"), \
+             mock.patch.object(ar, "_recently_dispatched", return_value=0.0), \
+             mock.patch.object(ar, "_record_dispatch") as record, \
+             mock.patch.object(ar, "named_mutex_lock", side_effect=_fake_mutex_lock), \
+             mock.patch.object(ar, "send_continue_keystroke") as keystroke:
+            ok, msg = ar.resume_active_session("ses_target", since=1798098984.0)
+
+        self.assertTrue(ok)
+        self.assertIn("skipped", msg)
+        self.assertFalse(any(path.endswith("/prompt") for _, path, _ in calls))
+        record.assert_not_called()
+        keystroke.assert_not_called()
+
+    def test_running_session_after_queue_skips_duplicate_api_prompt(self) -> None:
+        calls = []
+
+        def fake_api_request(service, method, path, payload=None, timeout=5.0):
+            calls.append((method, path, payload))
+            if path == "/api/session/active":
+                return 200, {"data": {"ses_target": {"type": "running"}}}, ""
+            if path.endswith("/message"):
+                return 200, {"data": []}, ""
+            return 204, None, ""
+
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(ar, "is_auto_resume_enabled", return_value=True), \
+             mock.patch.object(ar, "get_latest_session_via_api", return_value=(
+                 "ses_target", "/tmp", "Target"
+             )), \
+             mock.patch.object(ar, "get_latest_session_info", return_value=None), \
+             mock.patch.object(ar, "get_goal_state", return_value=None), \
+             mock.patch.object(ar, "list_goal_states", return_value=[]), \
+             mock.patch.object(ar, "_api_request", side_effect=fake_api_request), \
+             mock.patch.object(ar, "_get_or_create_message_id", return_value="msg_testid"), \
+             mock.patch.object(ar, "_clear_pending_message"), \
+             mock.patch.object(ar, "_recently_dispatched", return_value=0.0), \
+             mock.patch.object(ar, "_record_dispatch") as record, \
+             mock.patch.object(ar, "named_mutex_lock", side_effect=_fake_mutex_lock), \
+             mock.patch.object(ar, "send_continue_keystroke") as keystroke:
+            ok, msg = ar.resume_active_session("ses_target", since=1798098984.0)
+
+        self.assertTrue(ok)
+        self.assertIn("skipped", msg)
+        self.assertFalse(any(path.endswith("/prompt") for _, path, _ in calls))
+        record.assert_not_called()
+        keystroke.assert_not_called()
+
+    def test_no_activity_after_queue_still_dispatches_continue(self) -> None:
+        calls = []
+
+        def fake_api_request(service, method, path, payload=None, timeout=5.0):
+            calls.append((method, path, payload))
+            if path == "/api/session/active":
+                return 200, {"data": {}}, ""
+            if path.endswith("/message"):
+                return 200, {
+                    "data": [
+                        {
+                            "id": "msg_old",
+                            "type": "user",
+                            "time": {"created": 1798000000000},
+                        }
+                    ]
+                }, ""
+            if path.endswith("/prompt"):
+                return 204, None, ""
+            return 200, {"data": []}, ""
+
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(ar, "is_auto_resume_enabled", return_value=True), \
+             mock.patch.object(ar, "get_latest_session_via_api", return_value=(
+                 "ses_target", "/tmp", "Target"
+             )), \
+             mock.patch.object(ar, "get_latest_session_info", return_value=None), \
+             mock.patch.object(ar, "get_goal_state", return_value=None), \
+             mock.patch.object(ar, "list_goal_states", return_value=[]), \
+             mock.patch.object(ar, "_api_request", side_effect=fake_api_request), \
+             mock.patch.object(ar, "_get_or_create_message_id", return_value="msg_testid"), \
+             mock.patch.object(ar, "_clear_pending_message"), \
+             mock.patch.object(ar, "_recently_dispatched", return_value=0.0), \
+             mock.patch.object(ar, "_record_dispatch") as record, \
+             mock.patch.object(ar, "named_mutex_lock", side_effect=_fake_mutex_lock), \
+             mock.patch.object(ar, "send_continue_keystroke") as keystroke:
+            ok, msg = ar.resume_active_session("ses_target", since=1798098984.0)
+
+        self.assertTrue(ok)
+        self.assertIn("sent API 'continue'", msg)
+        prompt_calls = [path for _, path, _ in calls if path.endswith("/prompt")]
+        self.assertEqual(prompt_calls, ["/api/session/ses_target/prompt"])
+        record.assert_called_once_with("api", "ses_target")
+        keystroke.assert_not_called()
+
+    def test_since_ignores_non_user_messages_after_queue(self) -> None:
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+
+        def fake_api_request(svc, method, path, payload=None, timeout=5.0):
+            if path == "/api/session/active":
+                return 200, {"data": {}}, ""
+            if path.endswith("/message"):
+                return 200, {
+                    "data": [
+                        {
+                            "id": "msg_assistant",
+                            "type": "assistant",
+                            "time": {"created": 1798099056635},
+                        },
+                        {
+                            "id": "msg_idle",
+                            "type": "idle",
+                            "time": {"created": 1798099057635},
+                        },
+                    ]
+                }, ""
+            return 200, {"data": []}, ""
+
+        with mock.patch.object(ar, "_api_request", side_effect=fake_api_request):
+            self.assertEqual(
+                ar._session_activity_since(service, "ses_target", 1798098984.0),
+                "",
+            )
+            fake_api_request_data = {
+                "data": [
+                    {
+                        "id": "msg_user",
+                        "type": "user",
+                        "time": {"created": 1798099056635},
+                    }
+                ]
+            }
+
+            def fake_user_request(svc, method, path, payload=None, timeout=5.0):
+                if path == "/api/session/active":
+                    return 200, {"data": {}}, ""
+                if path.endswith("/message"):
+                    return 200, fake_api_request_data, ""
+                return 200, {"data": []}, ""
+
+            with mock.patch.object(ar, "_api_request", side_effect=fake_user_request):
+                self.assertEqual(
+                    ar._session_activity_since(service, "ses_target", 1798098984.0),
+                    "has newer session activity",
+                )
+
+    def test_since_ignores_recent_dispatch_interval_for_multi_session_batch(self) -> None:
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(ar, "is_auto_resume_enabled", return_value=True), \
+             mock.patch.object(ar, "get_latest_session_via_api", return_value=(
+                 "ses_target", "/tmp", "Target"
+             )), \
+             mock.patch.object(ar, "get_latest_session_info", return_value=None), \
+             mock.patch.object(ar, "get_goal_state", return_value=None), \
+             mock.patch.object(ar, "list_goal_states", return_value=[]), \
+             mock.patch.object(ar, "_session_activity_since", return_value=""), \
+             mock.patch.object(ar, "_api_request", return_value=(204, None, "")), \
+             mock.patch.object(ar, "_get_or_create_message_id", return_value="msg_testid"), \
+             mock.patch.object(ar, "_clear_pending_message"), \
+             mock.patch.object(ar, "_recently_dispatched", return_value=11.0), \
+             mock.patch.object(ar, "_record_dispatch") as record, \
+             mock.patch.object(ar, "named_mutex_lock", side_effect=_fake_mutex_lock), \
+             mock.patch.object(ar, "send_continue_keystroke") as keystroke:
+            ok, msg = ar.resume_active_session("ses_target", since=1000.0)
+
+        self.assertTrue(ok)
+        self.assertIn("sent API 'continue'", msg)
+        record.assert_called_once_with("api", "ses_target")
+        keystroke.assert_not_called()
 
 
 if __name__ == "__main__":

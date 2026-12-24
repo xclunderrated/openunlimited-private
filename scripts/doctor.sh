@@ -192,13 +192,13 @@ if [ -f "$DEST/lane/last_edge.txt" ]; then
   ok "pinned opencode edge: $(tr -d '[:space:]' < "$DEST/lane/last_edge.txt")"
 fi
 
-# ---- auto-resume (opt-in)
+# ---- auto-resume (enabled by default)
 AR="0"
 if [ -f "$DEST/lane/auto_resume.flag" ]; then
   AR="$(tr -d '[:space:]' < "$DEST/lane/auto_resume.flag")"
 fi
 if [ "$AR" = "1" ]; then
-  ok "auto-resume: enabled (CLI 'continue' after rotation)"
+  ok "auto-resume: enabled (sends 'continue' + resumes paused /goals after 50 seconds)"
 else
   ok "auto-resume: disabled (manual resume only)"
 fi
