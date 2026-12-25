@@ -269,6 +269,33 @@ if (-not (Test-Path $IconPath)) {
     throw "Application icon not found: $IconPath"
 }
 
+$PluginDir = Join-Path $Root "plugin"
+if (-not (Test-Path -LiteralPath (Join-Path $PluginDir "package.json"))) {
+    throw "Bundled plugin source not found: $PluginDir\package.json"
+}
+$PluginDepsReady = (Test-Path -LiteralPath (Join-Path $PluginDir "node_modules\@opencode\plugin\package.json")) -and
+    (Test-Path -LiteralPath (Join-Path $PluginDir "node_modules\@opentui\solid\package.json")) -and
+    (Test-Path -LiteralPath (Join-Path $PluginDir "node_modules\solid-js\package.json"))
+if ($ReinstallDeps -or -not $PluginDepsReady) {
+    $npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $npmCmd) {
+        $npmCmd = Get-Command npm -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+    if (-not $npmCmd) {
+        throw "npm was not found. Install Node.js 20+ (includes npm) and re-run."
+    }
+    Write-Host "Installing plugin runtime dependencies..." -ForegroundColor Cyan
+    Push-Location $PluginDir
+    try {
+        & $npmCmd.Source ci --omit=dev --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) {
+            throw "npm ci --omit=dev failed in plugin/ with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
 $ArgsList = @(
     "--noconfirm",
     "--clean",
@@ -291,6 +318,7 @@ $ArgsList = @(
     "--add-data", ((Join-Path $SrcDir "assets\avatar.ico") + ";assets"),
     "--add-data", ((Join-Path $SrcDir "*.py") + ";src"),
     "--add-data", ((Join-Path $SrcDir "*.py") + ";windows"),
+    "--add-data", ($PluginDir + ";plugin"),
     "--add-data", ((Join-Path $WebviewDir "lib") + ";webview\lib"),
     "--add-data", ((Join-Path $WebviewDir "js") + ";webview\js"),
     "--add-data", ((Join-Path $WebviewDir "lib\runtimes") + ";runtimes"),
@@ -318,7 +346,9 @@ $ArgsList = @(
     "--hidden-import", "tor_manager",
     "--hidden-import", "proxy_chain",
     "--hidden-import", "clean_endpoint",
-    "--hidden-import", "auto_resume"
+    "--hidden-import", "auto_resume",
+    "--hidden-import", "opencode_db",
+    "--hidden-import", "opencode_integration"
 )
 
 if (Test-Path $WvHooks) {

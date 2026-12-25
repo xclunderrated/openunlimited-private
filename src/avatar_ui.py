@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import shutil
@@ -81,9 +82,10 @@ from ouc_common import (
     write_json_atomic,
 )
 from ouc_firewall import install_killswitch, is_killswitch_installed, remove_killswitch
+from opencode_integration import remove_opencode_plugin, upsert_opencode_plugin
 from warp_installer import ensure_warp_client, get_warp_install_status
 
-WINDOW_TITLE = "Opencode Unlimited v2.4.2 — Made by cluWu"
+WINDOW_TITLE = "Opencode Unlimited v2.5.0 — Made by cluWu"
 DETACHED_PROCESS = 0x00000008
 _WORKER_FILES = (
     "ouc_common.py",
@@ -295,7 +297,72 @@ def _clear_probe_cache() -> None:
         _PROBE_CACHE.clear()
 
 
-def _deploy_scripts_and_shims() -> dict[str, str]:
+def _plugin_source_dir(src_dir: Path) -> Path | None:
+    candidates = [
+        _BUNDLE / "plugin",
+        _BUNDLE.parent / "plugin",
+        src_dir.parent / "plugin",
+        Path(__file__).resolve().parent.parent / "plugin",
+        Path(__file__).resolve().parent / "plugin",
+    ]
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve() if candidate.exists() else candidate
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if (candidate / "package.json").is_file():
+            return candidate
+    return None
+
+
+def _plugin_fingerprint(root: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if "node_modules" in rel.parts:
+            continue
+        if not path.is_file():
+            continue
+        digest.update(rel.as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _deploy_bundled_plugin(src_dir: Path) -> tuple[bool, str, Path]:
+    plugin_dest = Path(DEST_DIR) / "plugin"
+    plugin_src = _plugin_source_dir(src_dir)
+    if plugin_src is None:
+        return False, "bundled plugin source not found", plugin_dest
+    try:
+        marker = plugin_dest / ".ouc-plugin.sha256"
+        fingerprint = _plugin_fingerprint(plugin_src)
+        up_to_date = (
+            marker.is_file()
+            and (plugin_dest / "package.json").is_file()
+            and marker.read_text(encoding="utf-8").strip() == fingerprint
+        )
+        if not up_to_date:
+            plugin_dest.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(
+                plugin_src,
+                plugin_dest,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("node_modules"),
+            )
+            src_nm = plugin_src / "node_modules"
+            if src_nm.is_dir():
+                shutil.copytree(src_nm, plugin_dest / "node_modules", dirs_exist_ok=True)
+            marker.write_text(fingerprint + "\n", encoding="utf-8")
+    except Exception as exc:
+        return False, f"failed deploying plugin files: {exc}", plugin_dest
+    ok, msg, _cfg = upsert_opencode_plugin(plugin_dest)
+    return ok, msg, plugin_dest
+
+
+def _deploy_scripts_and_shims() -> dict[str, object]:
     ensure_dirs()
     src_dir = _BUNDLE
     for candidate in (_BUNDLE / "src", _BUNDLE / "windows", _BUNDLE, Path(__file__).resolve().parent):
@@ -315,6 +382,7 @@ def _deploy_scripts_and_shims() -> dict[str, str]:
             "opencode.cmd": f'@echo off\r\n"{exe}" --lane %*\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-desktop.cmd": f'@echo off\r\nstart "" "{exe}" --lane --ouc-desktop %*\r\n',
             "opencode-unlimited-hop.cmd": f'@echo off\r\n"{exe}" --hop %*\r\nexit /b %ERRORLEVEL%\r\n',
+            "opencode-unlimited-clear.cmd": f'@echo off\r\n"{exe}" --clear %*\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-unlimited-doctor.cmd": f'@echo off\r\n"{exe}" --doctor %*\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-unlimited-keeper.cmd": f'@echo off\r\n"{exe}" --worker keeper\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-unlimited-guard.cmd": f'@echo off\r\n"{exe}" --worker guard\r\nexit /b %ERRORLEVEL%\r\n',
@@ -327,10 +395,12 @@ def _deploy_scripts_and_shims() -> dict[str, str]:
         py_exe = str(console) if console.is_file() else sys.executable
         pyw_candidate = str(Path(py_exe).with_name("pythonw.exe"))
         pyw_exe = pyw_candidate if Path(pyw_candidate).is_file() else py_exe
+        app_script = Path(__file__).resolve()
         wrappers = {
             "opencode.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "zen_lane.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-desktop.cmd": f'@echo off\r\nstart "" "{pyw_exe}" "{SCRIPTS_DIR / "zen_lane.py"}" --ouc-desktop %*\r\n',
             "opencode-unlimited-hop.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "zen_hop.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
+            "opencode-unlimited-clear.cmd": f'@echo off\r\n"{py_exe}" "{app_script}" --clear %*\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-unlimited-doctor.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "doctor.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-unlimited-keeper.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "warp_keeper.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
             "opencode-unlimited-guard.cmd": f'@echo off\r\n"{py_exe}" "{SCRIPTS_DIR / "zen_guard.py"}" %*\r\nexit /b %ERRORLEVEL%\r\n',
@@ -338,7 +408,25 @@ def _deploy_scripts_and_shims() -> dict[str, str]:
         for name, content in wrappers.items():
             (BIN_DIR / name).write_text(content, encoding="ascii")
 
-    return {"scripts_dir": str(SCRIPTS_DIR), "bin_dir": str(BIN_DIR)}
+    plugin_ok, plugin_msg, plugin_dest = _deploy_bundled_plugin(src_dir)
+    flag_error = ""
+    try:
+        flag = Path(LANE_DIR) / "auto_resume.flag"
+        if not flag.exists():
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.write_text("1\n", encoding="utf-8")
+    except Exception as exc:
+        flag_error = f"failed enabling auto-resume: {exc}"
+    result: dict[str, object] = {
+        "scripts_dir": str(SCRIPTS_DIR),
+        "bin_dir": str(BIN_DIR),
+        "plugin_dir": str(plugin_dest),
+        "plugin_config_ok": plugin_ok,
+        "plugin_config_message": plugin_msg,
+    }
+    if flag_error:
+        result["auto_resume_error"] = flag_error
+    return result
 
 
 def _update_user_path(add: bool) -> bool:
@@ -1701,8 +1789,19 @@ class AvatarControlApi:
                 emode = str(get_egress_config().get("mode", "warp") or "warp").strip().lower()
             except Exception:
                 pass
+            deploy = _deploy_scripts_and_shims()
+            _update_user_path(True)
+            if not deploy.get("plugin_config_ok"):
+                return {
+                    "ok": False,
+                    "message": (
+                        "Plugin setup failed: "
+                        f"{deploy.get('plugin_config_message', 'unknown error')}. "
+                        "Fix OpenCode configuration and click Install / Repair again."
+                    ),
+                }
             if not find_opencode_cli():
-                return {"ok": False, "message": "OpenCode CLI not found. Install OpenCode from https://opencode.ai or run the installer / click Install / Repair System."}
+                return {"ok": False, "message": "OpenCode CLI not found. Install OpenCode from https://opencode.ai or run the installer. Shims and plugin were deployed to the standard locations."}
             if emode in ("warp", "clean"):
                 warp_bin, install_detail = _ensure_warp_client_available(force=True)
                 if not warp_bin and not _warp_install_busy(install_detail):
@@ -1713,8 +1812,6 @@ class AvatarControlApi:
                             f"{install_detail}. Approve the Windows UAC prompt and click Install / Repair again."
                         ),
                     }
-            _deploy_scripts_and_shims()
-            _update_user_path(True)
             self.toggle_autostart(True)
             self.toggle_worker("keeper", True)
             self.toggle_worker("guard", True)
@@ -1757,6 +1854,10 @@ class AvatarControlApi:
             warp = find_warp_cli()
             if warp:
                 run_warp(["disconnect"], warp_bin=warp)
+            try:
+                remove_opencode_plugin(Path(DEST_DIR) / "plugin")
+            except Exception:
+                pass
             if DEST_DIR.is_dir():
                 shutil.rmtree(DEST_DIR, ignore_errors=True)
             with self._egress_lock:
@@ -1846,6 +1947,10 @@ def _run_cli_mode(argv: list[str]) -> int | None:
         import zen_lane
         sys.argv = ["zen_lane.py", *argv[1:]]
         return zen_lane.main()
+    if argv and argv[0] == "--clear":
+        _attach_parent_console()
+        import opencode_db
+        return opencode_db.main(argv[1:])
     if argv and argv[0] == "--hop":
         _attach_parent_console()
         import zen_hop
@@ -1952,7 +2057,7 @@ def _kill_previous_instances() -> int:
     current_pid = os.getpid()
     parent_pid = os.getppid()
     count = 0
-    cli_flags = ("--worker", "--lane", "--hop", "--doctor", "--firewall")
+    cli_flags = ("--worker", "--lane", "--hop", "--clear", "--doctor", "--firewall")
     try:
         import psutil
         for p in psutil.process_iter(["pid", "name", "cmdline"]):

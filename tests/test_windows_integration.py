@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
+import os
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -23,6 +26,7 @@ if "webview" not in sys.modules:
     sys.modules["webview"] = types.ModuleType("webview")
 
 import avatar_ui as au  # noqa: E402
+import opencode_db as od  # noqa: E402
 import ouc_common as oc  # noqa: E402
 
 
@@ -83,6 +87,173 @@ class WindowsIntegrationInvariantTests(unittest.TestCase):
             saved = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertEqual(saved["blacklist"], ["2606:4700:10::"])
             self.assertEqual(saved["hops_since_deep_reset"], 0)
+
+    def test_window_title_reports_release_version(self) -> None:
+        self.assertIn("2.5.0", au.WINDOW_TITLE)
+
+
+class _TempDeploy:
+    """Temporary layout with a fake bundle, plugin source, dest dirs and config."""
+
+    def __init__(self, tmp: str) -> None:
+        self.root = Path(tmp)
+        self.bundle = self.root / "bundle"
+        self.src = self.bundle / "src"
+        self.plugin_src = self.bundle / "plugin"
+        (self.plugin_src / "src").mkdir(parents=True)
+        self.src.mkdir(parents=True)
+        (self.src / "ouc_common.py").write_text("# stub\n", encoding="utf-8")
+        (self.plugin_src / "package.json").write_text(
+            json.dumps({"name": "opencode-unlimited-plugin", "version": "0.1.0"}),
+            encoding="utf-8",
+        )
+        (self.plugin_src / "src" / "index.ts").write_text("export default 1\n", encoding="utf-8")
+        self.dest = self.root / "dest"
+        self.scripts = self.dest / "scripts"
+        self.bin_dir = self.dest / "bin"
+        self.lane = self.dest / "lane"
+        self.config = self.root / "opencode.jsonc"
+
+    def ensure(self) -> None:
+        for path in (self.dest, self.scripts, self.bin_dir, self.lane):
+            path.mkdir(parents=True, exist_ok=True)
+
+    def patches(self, config_text: str | None = None):
+        if config_text is not None:
+            self.config.write_text(config_text, encoding="utf-8")
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(au, "_BUNDLE", self.src))
+        stack.enter_context(mock.patch.object(au, "DEST_DIR", self.dest))
+        stack.enter_context(mock.patch.object(au, "SCRIPTS_DIR", self.scripts))
+        stack.enter_context(mock.patch.object(au, "BIN_DIR", self.bin_dir))
+        stack.enter_context(mock.patch.object(au, "LANE_DIR", self.lane))
+        stack.enter_context(mock.patch.object(au, "ensure_dirs", self.ensure))
+        stack.enter_context(mock.patch.dict(os.environ, {"OPENCODE_CONFIG": str(self.config)}))
+        return stack
+
+
+class WindowsPluginDeployTests(unittest.TestCase):
+    def test_deploy_installs_clear_wrapper_plugin_config_and_auto_resume_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = _TempDeploy(tmp)
+            fx.ensure()
+            original = '{\n  "plugins": ["/existing/plugin"],\n  "model": "test/model"\n}\n'
+            with fx.patches(original):
+                res = au._deploy_scripts_and_shims()
+            clear_wrapper = fx.bin_dir / "opencode-unlimited-clear.cmd"
+            self.assertTrue(clear_wrapper.is_file())
+            self.assertIn("--clear", clear_wrapper.read_text(encoding="ascii"))
+            installed = fx.dest / "plugin"
+            self.assertTrue((installed / "package.json").is_file())
+            self.assertTrue((installed / "src" / "index.ts").is_file())
+            saved = json.loads(fx.config.read_text(encoding="utf-8"))
+            self.assertEqual(saved["plugins"], ["/existing/plugin", str(installed)])
+            self.assertEqual(saved["model"], "test/model")
+            self.assertTrue((fx.root / "opencode.jsonc.bak").is_file())
+            self.assertEqual((fx.lane / "auto_resume.flag").read_text(encoding="utf-8").strip(), "1")
+            self.assertTrue(res.get("plugin_config_ok"), res)
+
+    def test_deploy_preserves_disabled_auto_resume_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = _TempDeploy(tmp)
+            fx.ensure()
+            (fx.lane / "auto_resume.flag").write_text("0\n", encoding="utf-8")
+            with fx.patches('{"plugins": ["/existing"]}'):
+                au._deploy_scripts_and_shims()
+                au._deploy_scripts_and_shims()
+            saved = json.loads(fx.config.read_text(encoding="utf-8"))
+            self.assertEqual(saved["plugins"], ["/existing", str(fx.dest / "plugin")])
+            self.assertEqual((fx.lane / "auto_resume.flag").read_text(encoding="utf-8").strip(), "0")
+
+    def test_run_cli_mode_clear_dispatches_to_opencode_db(self) -> None:
+        summary = {"db": "x", "cleared": 2, "deleted": 1, "idle_reset": 0, "skipped": 0, "error": ""}
+        out = io.StringIO()
+        with mock.patch.object(au, "_attach_parent_console", lambda: None), \
+             mock.patch.object(od, "strip_free_limit_errors", return_value=summary) as strip, \
+             contextlib.redirect_stdout(out):
+            rc = au._run_cli_mode(["--clear", "--dry-run", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.getvalue()), summary)
+        strip.assert_called_once_with(None, dry_run=True)
+
+    def test_install_or_repair_deploys_plugin_config_and_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = _TempDeploy(tmp)
+            fx.ensure()
+            api = object.__new__(au.AvatarControlApi)
+            api._action_lock = threading.Lock()
+            api._background = False
+            api._egress_lock = threading.Lock()
+            api._egress_v6 = ""
+            api.toggle_autostart = mock.Mock(return_value={"ok": True})
+            api.toggle_worker = mock.Mock(return_value={"ok": True})
+            api.warp_connect = mock.Mock(return_value={"ok": True})
+            api.toggle_desktop_service_proxy = mock.Mock(return_value={"ok": True})
+            api._refresh_egress_async = mock.Mock()
+            with fx.patches('{"plugins": ["/existing"]}'), \
+                 mock.patch.object(au, "find_opencode_cli", return_value="opencode.exe"), \
+                 mock.patch.object(au, "_ensure_warp_client_available", return_value=("warp-cli", "")), \
+                 mock.patch.object(au, "_update_user_path", return_value=True), \
+                 mock.patch.object(au, "_clear_probe_cache", lambda: None), \
+                 mock.patch("proxy_chain.get_egress_config", return_value={"mode": "warp"}):
+                res = api.install_or_repair()
+            self.assertTrue(res["ok"], res)
+            saved = json.loads(fx.config.read_text(encoding="utf-8"))
+            self.assertIn(str(fx.dest / "plugin"), saved["plugins"])
+            self.assertIn("/existing", saved["plugins"])
+            self.assertEqual((fx.lane / "auto_resume.flag").read_text(encoding="utf-8").strip(), "1")
+            self.assertTrue((fx.bin_dir / "opencode-unlimited-clear.cmd").is_file())
+
+    def test_install_or_repair_still_deploys_shims_plugin_when_opencode_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = _TempDeploy(tmp)
+            fx.ensure()
+            api = object.__new__(au.AvatarControlApi)
+            api._action_lock = threading.Lock()
+            api._background = False
+            with fx.patches('{"plugins": ["/existing"]}'), \
+                 mock.patch.object(au, "find_opencode_cli", return_value=None), \
+                 mock.patch.object(au, "_update_user_path", return_value=True), \
+                 mock.patch("proxy_chain.get_egress_config", return_value={"mode": "warp"}):
+                res = api.install_or_repair()
+            self.assertFalse(res["ok"])
+            self.assertTrue((fx.bin_dir / "opencode.cmd").is_file())
+            self.assertTrue((fx.bin_dir / "opencode-unlimited-clear.cmd").is_file())
+            self.assertTrue((fx.dest / "plugin" / "package.json").is_file())
+            saved = json.loads(fx.config.read_text(encoding="utf-8"))
+            self.assertEqual(saved["plugins"], ["/existing", str(fx.dest / "plugin")])
+            self.assertEqual((fx.lane / "auto_resume.flag").read_text(encoding="utf-8").strip(), "1")
+
+    def test_uninstall_removes_only_owned_plugin_entry_and_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = _TempDeploy(tmp)
+            fx.ensure()
+            installed = fx.dest / "plugin"
+            installed.mkdir(parents=True)
+            (installed / "package.json").write_text("{}", encoding="utf-8")
+            config_text = json.dumps(
+                {"plugins": ["/other/plugin", str(installed)], "theme": "x"}
+            )
+            fx.config.write_text(config_text, encoding="utf-8")
+            api = object.__new__(au.AvatarControlApi)
+            api._action_lock = threading.Lock()
+            api._egress_lock = threading.Lock()
+            api._egress_v6 = ""
+            api.toggle_autostart = mock.Mock(return_value={"ok": True})
+            api.toggle_worker = mock.Mock(return_value={"ok": True})
+            api.toggle_desktop_service_proxy = mock.Mock(return_value={"ok": True})
+            with mock.patch.object(au, "DEST_DIR", fx.dest), \
+                 mock.patch.object(au, "LANE_DIR", fx.lane), \
+                 mock.patch.object(au, "_update_user_path", return_value=True), \
+                 mock.patch.object(au, "is_killswitch_installed", return_value=False), \
+                 mock.patch.object(au, "find_warp_cli", return_value=None), \
+                 mock.patch.dict(os.environ, {"OPENCODE_CONFIG": str(fx.config)}):
+                res = api.uninstall_all()
+            self.assertTrue(res["ok"], res)
+            saved = json.loads(fx.config.read_text(encoding="utf-8"))
+            self.assertEqual(saved["plugins"], ["/other/plugin"])
+            self.assertEqual(saved["theme"], "x")
+            self.assertFalse(fx.dest.exists())
 
 
 if __name__ == "__main__":
