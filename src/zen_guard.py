@@ -37,6 +37,7 @@ BLACKLIST_MAX = 200
 MAX_READ_BYTES = 50_000_000
 SELF_RESUME_SUPPRESS_SECONDS = 0.0
 AUTO_RESUME_DELAY_SECONDS = 50.0
+STREAM_INCOMPLETE_MARKER = "OpenAI Chat stream ended without finish_reason"
 AUTO_DEEP_RESET_EVERY = 2
 STORED_CLEANUP_INTERVAL_SECONDS = 120
 _SESSION_ID_RE = re.compile(
@@ -66,6 +67,9 @@ def _default_state(offset: int = 0) -> dict:
         "resume_session": "",
         "resume_sessions": [],
         "resume_queued_at": {},
+        "stream_incomplete_ms": 0,
+        "stream_incomplete_id": "",
+        "stream_incomplete_init": False,
     }
 
 
@@ -318,10 +322,10 @@ def _dispatch_auto_resume(session_id: str = "", queued_at: float = 0.0) -> None:
                 if res_msg.lower().startswith("skipped"):
                     append_log(GUARD_LOG_FILE, f"[auto-resume] skipped: {res_msg}")
                 else:
-                    append_log(GUARD_LOG_FILE, f"[auto-resume] Limit bypassed -> {res_msg}")
+                    append_log(GUARD_LOG_FILE, f"[auto-resume] resumed -> {res_msg}")
                 return
             last_msg = res_msg
-        append_log(GUARD_LOG_FILE, f"[auto-resume] Limit bypassed -> failed: {last_msg}")
+        append_log(GUARD_LOG_FILE, f"[auto-resume] resume failed: {last_msg}")
     except Exception as exc:
         append_log(GUARD_LOG_FILE, f"[auto-resume] note: {exc}")
 
@@ -617,6 +621,93 @@ def _read_new_log_wall_events(state: dict) -> list[dict]:
 
     state["offset"] = size
     return events
+
+
+def _stream_incomplete_db_path() -> Path | None:
+    """Return the OpenCode SQLite path, or None when it is unavailable."""
+    try:
+        from opencode_db import opencode_db_path
+        path = Path(opencode_db_path())
+    except Exception:
+        return None
+    return path if path.is_file() else None
+
+
+def _query_stream_incomplete_rows(
+    path: Path, since_ms: int
+) -> list[tuple[int, str, str]]:
+    """Return (time_created, message_id, session_id) for early-ended streams."""
+    import sqlite3
+
+    rows: list[tuple[int, str, str]] = []
+    conn = None
+    try:
+        conn = sqlite3.connect(
+            f"file:{path.as_posix()}?mode=ro", uri=True, timeout=3.0
+        )
+        pattern = f"%{STREAM_INCOMPLETE_MARKER.lower()}%"
+        for table in ("session_message", "message"):
+            try:
+                found = conn.execute(
+                    f"SELECT time_created, id, session_id FROM {table} "
+                    "WHERE time_created >= ? AND lower(data) LIKE ? "
+                    "ORDER BY time_created ASC, id ASC LIMIT 50",
+                    (int(since_ms), pattern),
+                ).fetchall()
+            except sqlite3.Error:
+                continue
+            rows.extend(
+                (int(row[0]), str(row[1]), str(row[2]))
+                for row in found
+                if row and row[1]
+            )
+    except Exception:
+        return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    rows.sort()
+    return rows
+
+
+def _init_stream_incomplete_watermark(state: dict) -> None:
+    """Start watching after the newest existing error so old history is ignored."""
+    path = _stream_incomplete_db_path()
+    if path is not None:
+        rows = _query_stream_incomplete_rows(path, 0)
+        if rows:
+            ts, mid, _ = rows[-1]
+            state["stream_incomplete_ms"] = ts
+            state["stream_incomplete_id"] = mid
+    state["stream_incomplete_init"] = True
+
+
+def _read_new_incomplete_stream_sessions(state: dict) -> list[str]:
+    """Detect sessions that stopped with 'OpenAI Chat stream ended without finish_reason'.
+
+    OpenCode marks these messages as provider.invalid-output and does not retry
+    them, so the session stays stopped until a 'continue' prompt is sent.
+    """
+    path = _stream_incomplete_db_path()
+    if path is None:
+        return []
+    try:
+        since_ms = int(state.get("stream_incomplete_ms", 0) or 0)
+    except (TypeError, ValueError):
+        since_ms = 0
+    seen_id = str(state.get("stream_incomplete_id", "") or "")
+    rows = _query_stream_incomplete_rows(path, since_ms)
+    new_rows = [
+        (ts, mid, sid) for ts, mid, sid in rows if (ts, mid) > (since_ms, seen_id)
+    ]
+    if not new_rows:
+        return []
+    state["stream_incomplete_ms"] = new_rows[-1][0]
+    state["stream_incomplete_id"] = new_rows[-1][1]
+    return _unique_session_ids([sid for _, _, sid in new_rows])
 
 
 def _read_new_log_bytes(state: dict) -> bool:
@@ -944,6 +1035,12 @@ def main() -> int:
     )
     # Clean any stale stored free-limit errors left from before this start.
     _clear_stored_limit_errors()
+    if not state.get("stream_incomplete_init"):
+        try:
+            _init_stream_incomplete_watermark(state)
+            _save_state(state)
+        except Exception as exc:
+            append_log(GUARD_LOG_FILE, f"stream resume init note: {exc}")
     last_stored_cleanup = time.monotonic()
 
     while True:
@@ -968,6 +1065,14 @@ def main() -> int:
                 _reload_shared_fields(state)
                 wall_events = _read_new_log_wall_events(state)
                 wall = _process_wall_events(state, wall_events)
+                stream_sessions = _read_new_incomplete_stream_sessions(state)
+                if stream_sessions and _auto_resume_enabled():
+                    append_log(
+                        GUARD_LOG_FILE,
+                        "[auto-resume] stream ended without finish_reason — queued "
+                        f"continue for {', '.join(stream_sessions)}",
+                    )
+                    _queue_auto_resume(state, "", stream_sessions)
                 _save_state_locked(state)
             now = time.time()
             # Per-session resume timers are independent of wall/cooldown state:

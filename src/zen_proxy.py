@@ -13,7 +13,9 @@ import urllib.parse
 
 from ouc_common import (
     IS_WINDOWS,
+    KEEPER_LOG_FILE,
     LANE_DIR,
+    append_log,
     ensure_dirs,
     fetch_opencode_aaaa_pool,
     get_warp_local_v6,
@@ -106,6 +108,27 @@ class _WarpState:
         with self._lock:
             self._apply_edge_controls()
             return self._edge
+
+    def report_edge_failure(self, failed: str) -> None:
+        """Rotate away from a pinned edge that could not open a tunnel."""
+        with self._lock:
+            if not failed or self._edge != failed:
+                return
+            choices = [c for c in self._pool if c != failed]
+            if not choices:
+                return
+            self._edge = random.choice(choices)
+            try:
+                (LANE_DIR / "last_edge.txt").write_text(self._edge + "\n", encoding="utf-8")
+            except Exception:
+                pass
+            try:
+                append_log(
+                    KEEPER_LOG_FILE,
+                    f"pinned edge {failed} unreachable — rotated to {self._edge}",
+                )
+            except Exception:
+                pass
 
     def get(self, wait_if_rotating: bool = True) -> tuple[str | None, str]:
         deadline = time.monotonic() + (18.0 if wait_if_rotating else 0.0)
@@ -227,24 +250,32 @@ def _open_warp_direct(
 
     # 1. Isolated (App-Only) mode: tunnel via WARP's local SOCKS5 proxy (port 40000).
     if scope == "isolated":
-        pinned_edge = ""
-        if is_opencode_host:
-            try:
-                pinned_edge = warp_state.get_edge() or ""
-            except Exception:
-                pinned_edge = ""
-
-        def _connect_isolated() -> socket.socket:
+        def _connect_isolated(dest: str) -> socket.socket:
             from tor_manager import open_socks5_tunnel
-            # Pin opencode.ai to the selected Cloudflare edge while still
-            # egressing through WARP's app-only SOCKS5 tunnel.
-            dest = pinned_edge if pinned_edge and ":" in pinned_edge else clean_host
             return open_socks5_tunnel(
                 dest, port, socks_host="127.0.0.1", socks_port=40000, timeout=6.0
             )
 
+        def _connect_preferred() -> socket.socket:
+            # Pin opencode.ai to the selected Cloudflare edge while still
+            # egressing through WARP's app-only SOCKS5 tunnel.
+            pinned = ""
+            if is_opencode_host:
+                try:
+                    pinned = warp_state.get_edge() or ""
+                except Exception:
+                    pinned = ""
+            if pinned and ":" in pinned:
+                try:
+                    return _connect_isolated(pinned)
+                except Exception:
+                    # A stale/dead pinned edge must never take the lane down:
+                    # remember it and retry through the live hostname.
+                    warp_state.report_edge_failure(pinned)
+            return _connect_isolated(clean_host)
+
         try:
-            return _connect_isolated()
+            return _connect_preferred()
         except Exception:
             pass
 
@@ -253,12 +284,7 @@ def _open_warp_direct(
             from warp_keeper import ensure_connected
             if ensure_connected():
                 try:
-                    if is_opencode_host:
-                        try:
-                            pinned_edge = warp_state.get_edge() or pinned_edge
-                        except Exception:
-                            pass
-                    return _connect_isolated()
+                    return _connect_preferred()
                 except Exception:
                     pass
         except Exception:

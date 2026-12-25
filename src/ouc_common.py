@@ -108,8 +108,6 @@ _FALLBACK_OPENCODE_AAAA = (
     "2606:4700:31::a29f:8002",
     "2606:4700:31::a29f:9001",
     "2606:4700:31::a29f:9002",
-    "2606:4700:e0::ac40:9001",
-    "2606:4700:e0::ac40:9002",
 )
 
 _IPV6_RE = re.compile(r"\b([0-9a-fA-F:]+:[0-9a-fA-F:]+)\b")
@@ -1023,7 +1021,10 @@ def fetch_opencode_aaaa_pool() -> list[str]:
         except Exception:
             pass
 
-    pool.update(_FALLBACK_OPENCODE_AAAA)
+    # Only use the static fallback list when live DNS returned no addresses;
+    # mixing stale fallback edges into a live pool can pin a dead edge.
+    if not pool:
+        pool.update(_FALLBACK_OPENCODE_AAAA)
     return sorted(pool)
 
 
