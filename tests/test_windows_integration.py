@@ -361,8 +361,17 @@ class ReleasePackagingTests(unittest.TestCase):
             "opencode-unlimited-clear.cmd",
             "Inno Setup 7",
             "-ISCC",
+            "--clear",
+            "--dry-run",
+            "--json",
+            "OPENCODE_DB",
         ):
             self.assertIn(expected, text)
+        smoke_start = text.index("Smoke test bundled executable")
+        smoke_end = text.index("Smoke test silent installer", smoke_start)
+        smoke_body = text[smoke_start:smoke_end]
+        self.assertNotIn("--lane", smoke_body)
+        self.assertNotIn("--help", smoke_body)
 
     def test_build_script_rejects_legacy_inno_setup_6(self) -> None:
         build = (ROOT / "build.ps1").read_text(encoding="utf-8")

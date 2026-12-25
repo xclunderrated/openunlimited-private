@@ -166,7 +166,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $p = Start-Process -FilePath ".\OpencodeUnlimited-Multi.exe" -ArgumentList "--lane", "--help" -PassThru -Wait
+          $env:OPENCODE_DB = Join-Path $env:RUNNER_TEMP "ouc-smoke-opencode.db"
+          $p = Start-Process -FilePath ".\OpencodeUnlimited-Multi.exe" -ArgumentList "--clear", "--dry-run", "--json" -PassThru -Wait
           if ($p.ExitCode -ne 0) {
             throw "Bundled executable smoke test failed with exit code $($p.ExitCode)"
           }
