@@ -56,7 +56,11 @@ $SrcDir = Join-Path $Root "src"
 function Find-InnoCompiler {
     param([string]$Preferred)
     if ($Preferred -and (Test-Path -LiteralPath $Preferred)) {
-        return (Resolve-Path -LiteralPath $Preferred).Path
+        $preferredVer = (Get-Item -LiteralPath $Preferred).VersionInfo
+        if ($preferredVer.ProductMajorPart -ge 7 -or $preferredVer.FileMajorPart -ge 7) {
+            return (Resolve-Path -LiteralPath $Preferred).Path
+        }
+        Write-Host "Ignoring Inno Setup 6 at $Preferred; this installer requires Inno Setup 7." -ForegroundColor Yellow
     }
     $bases = @(
         (Join-Path $env:LOCALAPPDATA "Programs"),

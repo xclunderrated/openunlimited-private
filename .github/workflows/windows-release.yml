@@ -84,9 +84,51 @@ jobs:
           cache: npm
           cache-dependency-path: plugin/package-lock.json
 
+      - name: Install Inno Setup 7
+        id: inno
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Find-Inno7 {
+            $candidates = @(
+              (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 7\ISCC.exe"),
+              (Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"),
+              (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe")
+            ) | Where-Object { $_ }
+            foreach ($candidate in $candidates) {
+              if (Test-Path -LiteralPath $candidate) {
+                $ver = (Get-Item -LiteralPath $candidate).VersionInfo
+                if ($ver.ProductMajorPart -ge 7 -or $ver.FileMajorPart -ge 7) {
+                  return $candidate
+                }
+              }
+            }
+            return $null
+          }
+
+          $iscc = Find-Inno7
+          if (-not $iscc) {
+            $url = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
+            $setup = Join-Path $env:TEMP "innosetup-7-official.exe"
+            Write-Host "Installing Inno Setup 7 from $url ..."
+            Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing
+            $p = Start-Process -FilePath $setup `
+              -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER" `
+              -PassThru -Wait
+            if ($p.ExitCode -ne 0) {
+              throw "Inno Setup 7 installer failed with exit code $($p.ExitCode)"
+            }
+            $iscc = Find-Inno7
+          }
+          if (-not $iscc) {
+            throw "Inno Setup 7 (ISCC.exe) was not found after installation"
+          }
+          Write-Host "Using Inno Setup 7: $iscc"
+          "path=$iscc" >> $env:GITHUB_OUTPUT
+
       - name: Build portable app and installer
         shell: pwsh
-        run: ./build.ps1 -Installer
+        run: ./build.ps1 -Installer -ISCC "${{ steps.inno.outputs.path }}"
 
       - name: Smoke test bundled executable
         shell: pwsh

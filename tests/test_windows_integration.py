@@ -359,8 +359,18 @@ class ReleasePackagingTests(unittest.TestCase):
             "OPENCODE_CONFIG",
             "auto_resume.flag",
             "opencode-unlimited-clear.cmd",
+            "Inno Setup 7",
+            "-ISCC",
         ):
             self.assertIn(expected, text)
+
+    def test_build_script_rejects_legacy_inno_setup_6(self) -> None:
+        build = (ROOT / "build.ps1").read_text(encoding="utf-8")
+        self.assertIn("Inno Setup 7", build)
+        preferred_idx = build.index("if ($Preferred")
+        preferred_block = build[preferred_idx:preferred_idx + 900]
+        self.assertIn("ProductMajorPart -ge 7", preferred_block)
+        self.assertIn("FileMajorPart -ge 7", preferred_block)
 
 
 if __name__ == "__main__":
