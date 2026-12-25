@@ -73,6 +73,14 @@ function Find-InnoCompiler {
         if (Test-Path -LiteralPath $candidate) {
             return $candidate
         }
+        # Non-admin / x64 installer variants may append a suffix such as " (x64)".
+        $dirs = Get-ChildItem -LiteralPath $base -Directory -Filter "Inno Setup 7*" -ErrorAction SilentlyContinue
+        foreach ($dir in $dirs) {
+            $candidate = Join-Path $dir.FullName "ISCC.exe"
+            if (Test-Path -LiteralPath $candidate) {
+                return $candidate
+            }
+        }
     }
     $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {

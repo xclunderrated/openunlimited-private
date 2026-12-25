@@ -110,15 +110,31 @@ jobs:
           if (-not $iscc) {
             $url = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
             $setup = Join-Path $env:TEMP "innosetup-7-official.exe"
+            $installDir = Join-Path $env:RUNNER_TEMP "InnoSetup7"
             Write-Host "Installing Inno Setup 7 from $url ..."
             Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing
-            $p = Start-Process -FilePath $setup `
-              -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER" `
-              -PassThru -Wait
-            if ($p.ExitCode -ne 0) {
-              throw "Inno Setup 7 installer failed with exit code $($p.ExitCode)"
+            $dl = (Get-Item -LiteralPath $setup).Length
+            Write-Host "Downloaded $dl bytes to $setup"
+            $installArgs = @(
+              "/VERYSILENT",
+              "/SUPPRESSMSGBOXES",
+              "/NORESTART",
+              "/SP-",
+              "/CURRENTUSER",
+              "/DIR=$installDir"
+            )
+            $p = Start-Process -FilePath $setup -ArgumentList $installArgs -PassThru -Wait
+            Write-Host "Inno Setup installer exit code: $($p.ExitCode)"
+            $candidate = Join-Path $installDir "ISCC.exe"
+            if ($p.ExitCode -eq 0 -and (Test-Path -LiteralPath $candidate)) {
+              $iscc = $candidate
+            } else {
+              $iscc = Find-Inno7
+              if (-not $iscc) {
+                Get-ChildItem -Path $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)} -Filter "ISCC.exe" -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+                  ForEach-Object { Write-Host "Found ISCC: $($_.FullName)" }
+              }
             }
-            $iscc = Find-Inno7
           }
           if (-not $iscc) {
             throw "Inno Setup 7 (ISCC.exe) was not found after installation"
