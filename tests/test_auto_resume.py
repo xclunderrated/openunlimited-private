@@ -633,6 +633,43 @@ class AutoResumeTests(unittest.TestCase):
         record.assert_called_once_with("api", "ses_target")
         keystroke.assert_not_called()
 
+    def test_any_active_session_root_running(self) -> None:
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(
+                 ar, "_api_request",
+                 return_value=(200, {"data": {"ses_root": {"type": "running"}}}, ""),
+             ):
+            self.assertTrue(ar.has_active_sessions())
+
+    def test_any_active_session_child_only_busy(self) -> None:
+        # Subagent children appear in /api/session/active even when the parent
+        # root session is idle/absent — any busy child must block the hop.
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(
+                 ar, "_api_request",
+                 return_value=(200, {"data": {"ses_child": {"type": "busy"}}}, ""),
+             ):
+            self.assertTrue(ar.has_active_sessions())
+
+    def test_any_active_session_none_running(self) -> None:
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(ar, "_api_request", return_value=(200, {"data": {}}, "")):
+            self.assertFalse(ar.has_active_sessions())
+
+    def test_any_active_session_fail_closed_on_errors(self) -> None:
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(ar, "_api_request", return_value=(401, None, "unauthorized")):
+            self.assertTrue(ar.has_active_sessions())
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(ar, "_api_request", side_effect=RuntimeError("boom")):
+            self.assertTrue(ar.has_active_sessions())
+        with mock.patch.object(ar, "discover_opencode_service", return_value=None):
+            self.assertTrue(ar.has_active_sessions())
+
 
 if __name__ == "__main__":
     unittest.main()

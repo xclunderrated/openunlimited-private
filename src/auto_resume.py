@@ -850,6 +850,38 @@ def _session_activity_since(service: dict, session_id: str, since: float) -> str
     return ""
 
 
+def has_active_sessions() -> bool:
+    """Return True when any session (root or subagent child) is running.
+
+    `/api/session/active` lists child sessions too, so any entry with an
+    active type means real work is in flight somewhere. Fail-closed: an
+    undiscoverable service, a non-200 response, or any exception returns
+    True so callers never treat "could not check" as "safe to interrupt".
+    Entry shapes mirror `_session_activity_since`.
+    """
+    try:
+        service = discover_opencode_service()
+        if not service:
+            return True
+        status, body, _ = _api_request(service, "GET", "/api/session/active", timeout=3.0)
+        if status != 200 or not isinstance(body, dict):
+            return True
+        active = body.get("data")
+        if not isinstance(active, dict):
+            return True
+        for entry in active.values():
+            state = entry.get("type") if isinstance(entry, dict) else entry
+            if isinstance(state, str) and state.strip().lower() in (
+                "running",
+                "busy",
+                "working",
+            ):
+                return True
+        return False
+    except Exception:
+        return True
+
+
 def resume_active_session(preferred_session_id: str = "", since: float = 0.0) -> tuple[bool, str]:
     """Resume the active OpenCode session with a 'continue' prompt.
 
