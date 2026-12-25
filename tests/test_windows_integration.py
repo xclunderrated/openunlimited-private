@@ -367,10 +367,21 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_build_script_rejects_legacy_inno_setup_6(self) -> None:
         build = (ROOT / "build.ps1").read_text(encoding="utf-8")
         self.assertIn("Inno Setup 7", build)
+        self.assertIn("function Test-InnoSetup7Compiler", build)
+        self.assertIn("/?", build)
+        self.assertIn(r"Inno Setup\s+7", build)
         preferred_idx = build.index("if ($Preferred")
         preferred_block = build[preferred_idx:preferred_idx + 900]
-        self.assertIn("ProductMajorPart -ge 7", preferred_block)
-        self.assertIn("FileMajorPart -ge 7", preferred_block)
+        self.assertIn("Test-InnoSetup7Compiler $Preferred", preferred_block)
+        self.assertNotIn("ProductMajorPart -ge 7", build)
+        self.assertNotIn("FileMajorPart -ge 7", build)
+        self.assertNotIn(r"Inno Setup.*\b7\.", build)
+        self.assertIn(r"DisplayVersion -match '^7\.'", build)
+        workflow = (ROOT / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8")
+        self.assertIn("function Test-Inno7", workflow)
+        self.assertIn(r"Inno Setup\s+7", workflow)
+        self.assertNotIn("ProductMajorPart -ge 7", workflow)
+        self.assertNotIn("FileMajorPart -ge 7", workflow)
 
 
 if __name__ == "__main__":

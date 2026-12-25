@@ -53,14 +53,31 @@ $SrcDir = Join-Path $Root "src"
 # Installer build helpers
 # ---------------------------------------------------------------------------
 
+function Test-InnoSetup7Compiler {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
+        return $false
+    }
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $help = (& $Path /? 2>&1 | Out-String)
+    } catch {
+        $help = ""
+    } finally {
+        $ErrorActionPreference = $oldPref
+    }
+    # Do not rely on the executable's version resource; check the compiler banner.
+    return [bool]($help -match 'Inno Setup\s+7(\.|\s|$)')
+}
+
 function Find-InnoCompiler {
     param([string]$Preferred)
     if ($Preferred -and (Test-Path -LiteralPath $Preferred)) {
-        $preferredVer = (Get-Item -LiteralPath $Preferred).VersionInfo
-        if ($preferredVer.ProductMajorPart -ge 7 -or $preferredVer.FileMajorPart -ge 7) {
+        if (Test-InnoSetup7Compiler $Preferred) {
             return (Resolve-Path -LiteralPath $Preferred).Path
         }
-        Write-Host "Ignoring Inno Setup 6 at $Preferred; this installer requires Inno Setup 7." -ForegroundColor Yellow
+        Write-Host "Ignoring non-Inno-Setup-7 compiler at $Preferred; this installer requires Inno Setup 7." -ForegroundColor Yellow
     }
     $bases = @(
         (Join-Path $env:LOCALAPPDATA "Programs"),
@@ -70,24 +87,21 @@ function Find-InnoCompiler {
     # This installer script requires Inno Setup 7 (SetupArchitecture, HKEY, ...).
     foreach ($base in $bases) {
         $candidate = Join-Path (Join-Path $base "Inno Setup 7") "ISCC.exe"
-        if (Test-Path -LiteralPath $candidate) {
+        if ((Test-Path -LiteralPath $candidate) -and (Test-InnoSetup7Compiler $candidate)) {
             return $candidate
         }
         # Non-admin / x64 installer variants may append a suffix such as " (x64)".
         $dirs = Get-ChildItem -LiteralPath $base -Directory -Filter "Inno Setup 7*" -ErrorAction SilentlyContinue
         foreach ($dir in $dirs) {
             $candidate = Join-Path $dir.FullName "ISCC.exe"
-            if (Test-Path -LiteralPath $candidate) {
+            if ((Test-Path -LiteralPath $candidate) -and (Test-InnoSetup7Compiler $candidate)) {
                 return $candidate
             }
         }
     }
     $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
-        $ver = (Get-Item -LiteralPath $cmd.Source).VersionInfo
-        if ($ver.ProductMajorPart -ge 7 -or $ver.FileMajorPart -ge 7) {
-            return $cmd.Source
-        }
+    if ($cmd -and $cmd.Source -and (Test-InnoSetup7Compiler $cmd.Source)) {
+        return $cmd.Source
     }
     $regRoots = @(
         "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
@@ -96,10 +110,10 @@ function Find-InnoCompiler {
     )
     foreach ($reg in $regRoots) {
         $entries = Get-ItemProperty -Path $reg -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -match 'Inno Setup.*\b7\.' -and $_.InstallLocation }
+            Where-Object { $_.InstallLocation -and ($_.DisplayName -match '^Inno Setup 7(\b|\.|\s|$)' -or $_.DisplayVersion -match '^7\.') }
         foreach ($entry in $entries) {
             $candidate = Join-Path $entry.InstallLocation "ISCC.exe"
-            if (Test-Path -LiteralPath $candidate) {
+            if ((Test-Path -LiteralPath $candidate) -and (Test-InnoSetup7Compiler $candidate)) {
                 return $candidate
             }
         }

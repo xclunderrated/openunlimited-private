@@ -89,6 +89,19 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          function Test-Inno7([string]$Path) {
+            if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
+            $oldPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+              $help = (& $Path /? 2>&1 | Out-String)
+            } catch {
+              $help = ""
+            } finally {
+              $ErrorActionPreference = $oldPref
+            }
+            return [bool]($help -match 'Inno Setup\s+7(\.|\s|$)')
+          }
           function Find-Inno7 {
             $candidates = @(
               (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 7\ISCC.exe"),
@@ -96,11 +109,8 @@ jobs:
               (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe")
             ) | Where-Object { $_ }
             foreach ($candidate in $candidates) {
-              if (Test-Path -LiteralPath $candidate) {
-                $ver = (Get-Item -LiteralPath $candidate).VersionInfo
-                if ($ver.ProductMajorPart -ge 7 -or $ver.FileMajorPart -ge 7) {
-                  return $candidate
-                }
+              if (Test-Inno7 $candidate) {
+                return $candidate
               }
             }
             return $null
@@ -126,13 +136,19 @@ jobs:
             $p = Start-Process -FilePath $setup -ArgumentList $installArgs -PassThru -Wait
             Write-Host "Inno Setup installer exit code: $($p.ExitCode)"
             $candidate = Join-Path $installDir "ISCC.exe"
-            if ($p.ExitCode -eq 0 -and (Test-Path -LiteralPath $candidate)) {
+            if ($p.ExitCode -eq 0 -and (Test-Inno7 $candidate)) {
               $iscc = $candidate
             } else {
               $iscc = Find-Inno7
               if (-not $iscc) {
-                Get-ChildItem -Path $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)} -Filter "ISCC.exe" -Recurse -Depth 4 -ErrorAction SilentlyContinue |
-                  ForEach-Object { Write-Host "Found ISCC: $($_.FullName)" }
+                $found = Get-ChildItem -Path $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)} -Filter "ISCC.exe" -Recurse -Depth 4 -ErrorAction SilentlyContinue
+                foreach ($item in $found) {
+                  Write-Host "Found ISCC: $($item.FullName)"
+                  if (Test-Inno7 $item.FullName) {
+                    $iscc = $item.FullName
+                    break
+                  }
+                }
               }
             }
           }
