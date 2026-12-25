@@ -36,9 +36,116 @@ PAUSE_FILE = DEST_DIR / "keeper.pause"
 GUARD_STATE_FILE = GUARD_DIR / "state.json"
 GUARD_LOG_FILE = GUARD_DIR / "guard.log"
 KEEPER_LOG_FILE = KEEPER_DIR / "keeper.log"
-OPENCODE_LOG_FILE = Path(
-    os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
-) / "opencode" / "log" / "opencode.log"
+
+
+def _dedup_paths(paths: list[Path]) -> list[Path]:
+    seen: set[str] = set()
+    out: list[Path] = []
+    for path in paths:
+        key = str(path).lower() if IS_WINDOWS else str(path)
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+    return out
+
+
+def opencode_data_dirs() -> list[Path]:
+    """OpenCode data directories in probe order (Linux behavior unchanged)."""
+    home = Path.home()
+    if IS_WINDOWS:
+        local = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        roaming = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+        dirs = [
+            local / "opencode",
+            home / ".local" / "share" / "opencode",
+            roaming / "opencode",
+        ]
+    else:
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share"))
+        dirs = [data_home / "opencode"]
+    return _dedup_paths(dirs)
+
+
+def opencode_db_candidates() -> list[Path]:
+    return [d / "opencode.db" for d in opencode_data_dirs()]
+
+
+def opencode_db_path() -> Path:
+    override = os.environ.get("OPENCODE_DB", "").strip()
+    if override:
+        return Path(override)
+    candidates = opencode_db_candidates()
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[0]
+
+
+def opencode_log_candidates() -> list[Path]:
+    return [d / "log" / "opencode.log" for d in opencode_data_dirs()]
+
+
+def opencode_log_file() -> Path:
+    candidates = opencode_log_candidates()
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[0]
+
+
+def opencode_service_file_candidates() -> list[Path]:
+    """Candidate OpenCode service registration files, newest format first."""
+    home = Path.home()
+    files: list[Path] = []
+    env_file = os.environ.get("OPENCODE_SERVICE_FILE", "").strip()
+    if env_file:
+        files.append(Path(env_file))
+    state_home = Path(os.environ.get("XDG_STATE_HOME") or (home / ".local" / "state"))
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+    if IS_WINDOWS:
+        local = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        roaming = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+        files.extend([
+            local / "opencode" / "service.json",
+            roaming / "opencode" / "service.json",
+        ])
+        files.append(state_home / "opencode" / "service.json")
+        files.extend(d / "service.json" for d in opencode_data_dirs())
+        files.append(config_home / "opencode" / "service.json")
+    else:
+        files.extend([
+            state_home / "opencode" / "service.json",
+            *(d / "service.json" for d in opencode_data_dirs()),
+            config_home / "opencode" / "service.json",
+        ])
+    return _dedup_paths(files)
+
+
+def find_opencode_service_file() -> Path | None:
+    for path in opencode_service_file_candidates():
+        if path.is_file():
+            return path
+    return None
+
+
+def opencode_config_candidates() -> list[Path]:
+    home = Path.home()
+    files: list[Path] = []
+    env_config = os.environ.get("OPENCODE_CONFIG", "").strip()
+    if env_config:
+        files.append(Path(env_config))
+    if IS_WINDOWS:
+        appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+        config_dirs = [appdata / "opencode", home / ".config" / "opencode"]
+    else:
+        config_home = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+        config_dirs = [config_home / "opencode"]
+    for d in config_dirs:
+        files.extend([d / "opencode.jsonc", d / "opencode.json"])
+    return _dedup_paths(files)
+
+
+OPENCODE_LOG_FILE = opencode_log_file()
 
 TASK_KEEPER = "OpencodeUnlimited-Keeper"
 TASK_GUARD = "OpencodeUnlimited-Guard"

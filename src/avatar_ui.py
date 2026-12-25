@@ -55,7 +55,10 @@ from ouc_common import (
     fetch_opencode_aaaa_pool,
     find_opencode_cli,
     find_opencode_desktop,
+    find_opencode_service_file,
     find_warp_cli,
+    opencode_db_path,
+    opencode_service_file_candidates,
     get_egress_v6,
     get_warp_local_v6,
     hop_once,
@@ -93,6 +96,8 @@ _WORKER_FILES = (
     "proxy_chain.py",
     "clean_endpoint.py",
     "auto_resume.py",
+    "opencode_db.py",
+    "opencode_integration.py",
 )
 _SERVICE_ENV_KEYS = (
     "HTTPS_PROXY",
@@ -235,7 +240,7 @@ def _tail_lines(path: Path, count: int = 75) -> list[str]:
 
 
 def _read_db_stats() -> dict[str, int]:
-    db_path = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+    db_path = opencode_db_path()
     out = {"projects": 0, "sessions": 0, "messages": 0}
     if not db_path.is_file():
         return out
@@ -677,7 +682,7 @@ class AvatarControlApi:
             if val:
                 edge_override = val
 
-        svc_cfg = Path.home() / ".config" / "opencode" / "service.json"
+        svc_cfg = find_opencode_service_file() or opencode_service_file_candidates()[0]
         svc_wired = False
         if svc_cfg.is_file():
             try:
@@ -1153,7 +1158,7 @@ class AvatarControlApi:
 
     def toggle_desktop_service_proxy(self, enable: bool) -> dict:
         proxy_url = f"http://127.0.0.1:{SERVICE_PROXY_PORT}"
-        cfg_file = Path.home() / ".config" / "opencode" / "service.json"
+        cfg_file = find_opencode_service_file() or opencode_service_file_candidates()[0]
 
         # 1. If enabling, ensure the keeper/service proxy is live on port 41987.
         if enable and not self._ensure_service_proxy():
@@ -1577,7 +1582,7 @@ class AvatarControlApi:
                 "message": f"Service proxy failed to start on 127.0.0.1:{SERVICE_PROXY_PORT}. Close and reopen Opencode Unlimited.",
             }
 
-        svc_cfg = Path.home() / ".config" / "opencode" / "service.json"
+        svc_cfg = find_opencode_service_file() or opencode_service_file_candidates()[0]
         already_wired = False
         if svc_cfg.is_file():
             try:

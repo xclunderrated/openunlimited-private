@@ -25,6 +25,8 @@ from ouc_common import (
     SERVICE_PROXY_PORT,
     find_opencode_cli,
     named_mutex_lock,
+    opencode_db_path as _shared_opencode_db_path,
+    opencode_service_file_candidates,
     state_file_lock,
     write_json_atomic,
 )
@@ -41,35 +43,12 @@ def _opencode_home() -> Path:
 
 
 def _opencode_db_path() -> Path:
-    data_home = Path(os.environ.get("XDG_DATA_HOME") or (_opencode_home() / ".local" / "share"))
-    return data_home / "opencode" / "opencode.db"
+    return _shared_opencode_db_path()
 
 
 def _opencode_service_files() -> list[Path]:
     """Candidate OpenCode service registration files, newest format first."""
-    files: list[Path] = []
-    env_file = os.environ.get("OPENCODE_SERVICE_FILE", "").strip()
-    if env_file:
-        files.append(Path(env_file))
-    home = _opencode_home()
-    state_home = Path(os.environ.get("XDG_STATE_HOME") or (home / ".local" / "state"))
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
-    data_home = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share"))
-    files.extend(
-        [
-            state_home / "opencode" / "service.json",
-            data_home / "opencode" / "service.json",
-            config_home / "opencode" / "service.json",
-        ]
-    )
-    seen: set[str] = set()
-    unique: list[Path] = []
-    for path in files:
-        key = str(path).lower()
-        if key not in seen:
-            seen.add(key)
-            unique.append(path)
-    return unique
+    return opencode_service_file_candidates()
 
 
 def is_auto_resume_enabled() -> bool:

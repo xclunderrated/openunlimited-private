@@ -17,7 +17,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from ouc_common import IS_WINDOWS
+from ouc_common import opencode_db_path as _shared_opencode_db_path
 
 # Specific phrases only: never match generic words like "free" or "limit" so
 # normal assistant/tool text is never touched.
@@ -87,14 +87,8 @@ def _strip_payload(payload: dict) -> bool:
 
 
 def opencode_db_path() -> Path:
-    override = os.environ.get("OPENCODE_DB", "").strip()
-    if override:
-        return Path(override)
-    if IS_WINDOWS:
-        data_home = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    else:
-        data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
-    return data_home / "opencode" / "opencode.db"
+    """Resolve OpenCode's database path using shared cross-platform discovery."""
+    return _shared_opencode_db_path()
 
 
 def _table_names(conn: sqlite3.Connection) -> set[str]:
