@@ -61,6 +61,7 @@ from ouc_common import (
     opencode_service_file_candidates,
     get_egress_v6,
     get_warp_local_v6,
+    hop_fresh_once,
     hop_once,
     is_admin,
     is_cloudflare_v6,
@@ -68,6 +69,8 @@ from ouc_common import (
     keeper_pause_ctx,
     named_mutex_lock,
     normalize_v6_64,
+    remember_used_prefixes,
+    reregister_fresh_locked,
     run_hidden,
     run_warp,
     state_file_lock,
@@ -1049,10 +1052,16 @@ class AvatarControlApi:
             with self._egress_lock:
                 cached_egress = self._egress_v6
             old_v6 = cached_egress or get_egress_v6(timeout=5.0) or (get_warp_local_v6() or "")
+            if normalize_v6_64(old_v6):
+                remember_used_prefixes(old_v6)
             with keeper_pause_ctx("avatar-ui-hop", seconds=180):
-                new_v6 = hop_once(warp, max_reg_tries=5)
+                new_v6 = hop_fresh_once(warp, max_reg_tries=5)
             if not new_v6:
-                return {"ok": False, "message": "Rotation failed — keeper will retry automatically."}
+                return {
+                    "ok": False,
+                    "message": "No fresh /64 obtained — used prefixes are never reused; keeper will retry automatically.",
+                }
+            remember_used_prefixes(new_v6)
             with self._egress_lock:
                 self._egress_v6 = new_v6
                 self._last_egress_ts = time.time()
@@ -1404,25 +1413,26 @@ class AvatarControlApi:
                             self._refresh_egress_async(force=True)
                             return {"ok": True, "message": f"WARP encryption keys rotated successfully. Connected ({label})!"}
 
-                    # Phase 2: full re-registration with retry/backoff handling
-                    ok_reg, reg_msg = warp_reregister(wb, max_attempts=3)
+                    # Phase 2: fresh-only re-registration (never accept a used /64 prefix)
+                    ok_reg, reg_msg, fresh_v6 = reregister_fresh_locked(
+                        wb, max_reg_tries=3, max_attempts=5, wait_ready=8.0
+                    )
                     if ok_reg:
-                        warp_apply_scope(wb, scope, force_mode=True, set_protocol=True)
-                        run_warp(["connect"], warp_bin=wb)
-
-                    for _ in range(8):
-                        time.sleep(1.0)
-                        if warp_scope_ready(wb, scope, check_socks=True):
-                            self._refresh_egress_async(force=True)
-                            return {"ok": True, "message": f"WARP keys & endpoints reset successfully. Connected ({label})!"}
+                        self._refresh_egress_async(force=True)
+                        return {
+                            "ok": True,
+                            "message": (
+                                "WARP keys & endpoints reset successfully with a fresh /64. "
+                                f"Connected ({label})!"
+                            ),
+                        }
 
                     self._refresh_egress_async(force=True)
                     return {
                         "ok": False,
                         "message": (
-                            "WARP reset executed but tunnel is not ready yet "
-                            f"({'registration failed: ' + reg_msg if not ok_reg else 'still connecting'}); "
-                            "keeper will keep retrying automatically."
+                            "WARP reset executed but no fresh /64 tunnel was obtained "
+                            f"({reg_msg}); keeper will keep retrying automatically."
                         ),
                     }
         except Exception as exc:
@@ -1466,8 +1476,7 @@ class AvatarControlApi:
         except Exception:
             pass
 
-        # Clear guard blacklist and reset edge override
-        self.clear_blacklist()
+        # Preserve the anti-reuse /64 blacklist; reset edge override only.
         self.set_edge_override("auto")
         if GUARD_STATE_FILE.is_file():
             try:
@@ -1494,11 +1503,15 @@ class AvatarControlApi:
         if mode in ("warp", "clean"):
             self.repair_warp_connection()
             try:
-                from ouc_common import find_warp_cli, hop_once
+                from ouc_common import find_warp_cli
                 wbin = find_warp_cli()
                 if wbin:
-                    new_ip = hop_once(wbin)
-                    rot_msg = f"Rotated WARP IP: {new_ip}" if new_ip else "WARP reconnected"
+                    new_ip = hop_fresh_once(wbin, max_reg_tries=5)
+                    rot_msg = (
+                        f"Rotated WARP IP: {new_ip}"
+                        if new_ip
+                        else "WARP reconnected (no fresh /64 available; used prefixes are never reused)"
+                    )
             except Exception as exc:
                 rot_msg = f"Rotation note: {exc}"
         elif mode == "tor":
@@ -1524,27 +1537,17 @@ class AvatarControlApi:
             "ok": True,
             "message": (
                 f"Deep reset complete. Cleared local caches: {', '.join(cleared) or 'clean'}; "
-                f"reset /64 blacklist and edge pin. Chats preserved. {rot_msg} "
+                f"reset edge pin (used /64 blacklist preserved). Chats preserved. {rot_msg} "
                 "(OpenCode session/project headers are unchanged.)"
             ),
         }
 
     def clear_blacklist(self) -> dict:
-        if not GUARD_STATE_FILE.is_file():
-            return {"ok": True, "message": "Blacklist already empty."}
-        try:
-            with state_file_lock():
-                try:
-                    st = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
-                    if not isinstance(st, dict):
-                        st = {}
-                except Exception:
-                    st = {}
-                st["blacklist"] = []
-                write_json_atomic(GUARD_STATE_FILE, st)
-        except Exception as exc:
-            return {"ok": False, "message": f"Could not clear blacklist: {exc}"}
-        return {"ok": True, "message": "Cleared /64 blacklist."}
+        """Disabled: the used /64 history is permanent so rate-limited blocks are never reused."""
+        return {
+            "ok": True,
+            "message": "Used /64 blacklist is preserved permanently to prevent reusing rate-limited prefixes.",
+        }
 
     def launch_desktop(self) -> dict:
         desktop = find_opencode_desktop()

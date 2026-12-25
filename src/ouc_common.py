@@ -1135,48 +1135,214 @@ def fetch_opencode_aaaa_pool() -> list[str]:
     return sorted(pool)
 
 
+BLACKLIST_MAX = 200
+_USED_ROTATE_RE = re.compile(r"rotated #\d+:\s*(\S*)\s*->\s*(\S+)")
+_USED_WALL_RE = re.compile(r"wall detected — rotating WARP /64 \(was:\s*([^\s)]+)\)")
+
+
+def _load_guard_state_unlocked() -> dict:
+    try:
+        data = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def load_used_prefixes() -> list[str]:
+    """Return normalized /64 prefixes recorded in the guard anti-reuse blacklist."""
+    state = _load_guard_state_unlocked()
+    blacklist = state.get("blacklist")
+    if not isinstance(blacklist, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in blacklist:
+        prefix = normalize_v6_64(str(item))
+        if prefix and prefix not in seen:
+            seen.add(prefix)
+            out.append(prefix)
+    return out
+
+
+def is_used_prefix(addr: str) -> bool:
+    prefix = normalize_v6_64(addr)
+    return bool(prefix) and prefix in set(load_used_prefixes())
+
+
+def remember_used_prefixes(*addrs: str) -> list[str]:
+    """Record used /64 prefixes in guard state without ever clearing history."""
+    prefixes = [p for p in (normalize_v6_64(a) for a in addrs) if p]
+    if not prefixes:
+        return load_used_prefixes()
+    try:
+        with state_file_lock():
+            state = _load_guard_state_unlocked()
+            blacklist = state.get("blacklist")
+            if not isinstance(blacklist, list):
+                blacklist = []
+            normalized = [normalize_v6_64(str(x)) for x in blacklist if x]
+            normalized = [x for x in normalized if x]
+            for prefix in prefixes:
+                normalized = [x for x in normalized if x != prefix]
+                normalized.append(prefix)
+            normalized = normalized[-BLACKLIST_MAX:]
+            state["blacklist"] = normalized
+            write_json_atomic(GUARD_STATE_FILE, state)
+            return normalized
+    except Exception:
+        return load_used_prefixes()
+
+
+def seed_used_prefixes_from_guard_log() -> list[str]:
+    """Import every /64 observed in the guard log into the shared blacklist."""
+    try:
+        text = GUARD_LOG_FILE.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return []
+    found: list[str] = []
+    for line in text.splitlines():
+        match = _USED_ROTATE_RE.search(line)
+        if match:
+            found.extend(match.groups())
+            continue
+        match = _USED_WALL_RE.search(line)
+        if match:
+            found.append(match.group(1))
+    before = set(load_used_prefixes())
+    candidates = [p for p in (normalize_v6_64(a) for a in found) if p and p not in before]
+    if not candidates:
+        return []
+    before_list = list(before)
+    added = [p for p in candidates if p not in before_list]
+    remember_used_prefixes(*added)
+    return sorted(set(added))
+
+
+def _egress_scope() -> str:
+    scope = "isolated"
+    try:
+        from proxy_chain import get_egress_config
+        scope = str(get_egress_config().get("warp_scope", "isolated") or "isolated").strip().lower()
+    except Exception:
+        pass
+    return scope if scope in ("isolated", "tun") else "isolated"
+
+
+def _hop_once_locked(warp_bin: str, max_reg_tries: int = 3) -> str:
+    """Rotate WARP once; caller must already hold OpencodeUnlimitedWarpOp."""
+    scope = _egress_scope()
+    ok, reg_msg = warp_reregister(warp_bin, max_attempts=max(1, int(max_reg_tries)))
+    if not ok:
+        # Best-effort recovery: never leave WARP disconnected after a
+        # transient registration/API failure if an old registration remains.
+        warp_apply_scope(warp_bin, scope, set_protocol=True)
+        run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+        return ""
+
+    # Re-assert scope/mode explicitly after a fresh registration.
+    warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
+    time.sleep(0.6)
+    run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+
+    for idx in range(8):
+        if warp_scope_ready(warp_bin, scope, check_socks=True):
+            v6 = get_egress_v6(timeout=5.0)
+            if v6:
+                return v6
+            if scope == "tun":
+                local_v6 = get_warp_local_v6()
+                if local_v6 and is_cloudflare_v6(local_v6):
+                    return local_v6
+        time.sleep(2.0)
+        connected, _, _ = warp_status(warp_bin)
+        if idx in (1, 3, 5) or not connected:
+            if not connected:
+                run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+            else:
+                warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
+    return ""
+
+
 def hop_once(warp_bin: str, max_reg_tries: int = 3) -> str:
     """Perform one WARP registration rotation and return the new external IPv6."""
     with named_mutex_lock("OpencodeUnlimitedWarpOp", timeout=25.0) as acquired:
         if not acquired:
             return ""
+        return _hop_once_locked(warp_bin, max_reg_tries=max_reg_tries)
 
-        scope = "isolated"
-        try:
-            from proxy_chain import get_egress_config
-            scope = str(get_egress_config().get("warp_scope", "isolated") or "isolated").strip().lower()
-        except Exception:
-            pass
-        if scope not in ("isolated", "tun"):
-            scope = "isolated"
 
+def hop_fresh_once(
+    warp_bin: str,
+    max_reg_tries: int = 5,
+    max_attempts: int = 8,
+) -> str:
+    """Rotate WARP until a previously unused /64 is obtained, else fail closed."""
+    with named_mutex_lock("OpencodeUnlimitedWarpOp", timeout=25.0) as acquired:
+        if not acquired:
+            return ""
+        attempts = max(1, int(max_attempts))
+        for _ in range(attempts):
+            v6 = _hop_once_locked(warp_bin, max_reg_tries=max_reg_tries)
+            if not v6:
+                continue
+            prefix = normalize_v6_64(v6)
+            if not prefix or is_used_prefix(v6):
+                continue
+            remember_used_prefixes(v6)
+            return v6
+        return ""
+
+
+def _wait_scope_egress(warp_bin: str, scope: str, wait_ready: float) -> str:
+    try:
+        rounds = max(1, int(float(wait_ready)))
+    except Exception:
+        rounds = 8
+    for _ in range(rounds):
+        if warp_scope_ready(warp_bin, scope, check_socks=True):
+            v6 = get_egress_v6(timeout=5.0)
+            if v6:
+                return v6
+            if scope == "tun":
+                local_v6 = get_warp_local_v6()
+                if local_v6 and is_cloudflare_v6(local_v6):
+                    return local_v6
+        time.sleep(1.0)
+    return ""
+
+
+def reregister_fresh_locked(
+    warp_bin: str,
+    max_reg_tries: int = 3,
+    max_attempts: int = 8,
+    wait_ready: float = 8.0,
+) -> tuple[bool, str, str]:
+    """Re-register WARP until a fresh /64 appears.
+
+    Caller must already hold the OpencodeUnlimitedWarpOp mutex (repair paths
+    hold it for their whole sequence). Returns (ok, message, fresh_ipv6).
+    """
+    scope = _egress_scope()
+    last_msg = "registration did not produce an unused /64 prefix"
+    attempts = max(1, int(max_attempts))
+    for _ in range(attempts):
         ok, reg_msg = warp_reregister(warp_bin, max_attempts=max(1, int(max_reg_tries)))
         if not ok:
-            # Best-effort recovery: never leave WARP disconnected after a
-            # transient registration/API failure if an old registration remains.
-            warp_apply_scope(warp_bin, scope, set_protocol=True)
-            run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
-            return ""
-
-        # Re-assert scope/mode explicitly after a fresh registration.
-        warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
-        time.sleep(0.6)
+            last_msg = f"registration failed: {reg_msg}"
+            continue
+        warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=True)
+        time.sleep(0.4)
         run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
-
-        for idx in range(8):
-            if warp_scope_ready(warp_bin, scope, check_socks=True):
-                v6 = get_egress_v6(timeout=5.0)
-                if v6:
-                    return v6
-                if scope == "tun":
-                    local_v6 = get_warp_local_v6()
-                    if local_v6 and is_cloudflare_v6(local_v6):
-                        return local_v6
-            time.sleep(2.0)
-            connected, _, _ = warp_status(warp_bin)
-            if idx in (1, 3, 5) or not connected:
-                if not connected:
-                    run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
-                else:
-                    warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=False)
-        return ""
+        v6 = _wait_scope_egress(warp_bin, scope, wait_ready)
+        if not v6:
+            last_msg = "tunnel did not report a new IPv6 address"
+            continue
+        prefix = normalize_v6_64(v6)
+        if not prefix or is_used_prefix(v6):
+            last_msg = f"provider returned used /64 {prefix or v6}; retrying"
+            continue
+        remember_used_prefixes(v6)
+        return True, f"fresh /64 {prefix}", v6
+    return False, last_msg, ""

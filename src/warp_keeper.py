@@ -23,11 +23,11 @@ from ouc_common import (
     is_admin,
     is_keeper_paused,
     named_mutex_lock,
+    reregister_fresh_locked,
     run_hidden,
     run_warp,
     state_file_lock,
     warp_apply_scope,
-    warp_reregister,
     warp_scope_ready,
     warp_status,
     write_json_atomic,
@@ -291,36 +291,36 @@ def _repair_scope(warp_bin: str, scope: str) -> bool:
         return True
 
     # 3. Fresh registration (handles "Old registration is still around" and
-    #    transient WARP API errors). Re-assert the scope afterwards.
-    append_log(KEEPER_LOG_FILE, f"WARP ({scope}) still down — re-registering")
-    ok, msg = warp_reregister(warp_bin, max_attempts=2)
+    #    transient WARP API errors); never accept a used /64 prefix.
+    append_log(KEEPER_LOG_FILE, f"WARP ({scope}) still down — re-registering fresh /64")
+    ok, msg, new_v6 = reregister_fresh_locked(
+        warp_bin, max_reg_tries=2, max_attempts=6, wait_ready=10.0
+    )
     if ok:
-        warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=True)
-        run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
-        if _wait_ready(warp_bin, scope, 10.0):
-            append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by re-registration ✓")
-            return True
-        last_err = "scope still not ready after re-registration"
-    else:
-        last_err = f"registration failed: {msg}"
-        # Best-effort: auto-heal endpoint once, then reconcile registration.
-        try:
-            from clean_endpoint import auto_heal_warp_endpoint
-            heal_ok, heal_msg = auto_heal_warp_endpoint(timeout=1.0)
-            append_log(KEEPER_LOG_FILE, f"WARP endpoint auto-heal: {heal_msg}")
-            if heal_ok:
-                warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=True)
-                run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
-                if _wait_ready(warp_bin, scope, 6.0):
-                    append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by endpoint heal ✓")
-                    return True
-        except Exception as exc:
-            last_err = f"{last_err}; heal error: {exc}"
-        # Never leave WARP disconnected if any old registration is still usable.
-        try:
+        append_log(
+            KEEPER_LOG_FILE,
+            f"WARP ({scope}) repaired by fresh re-registration ✓ ({new_v6})",
+        )
+        return True
+    last_err = msg
+    # Best-effort: auto-heal endpoint once, then reconcile registration.
+    try:
+        from clean_endpoint import auto_heal_warp_endpoint
+        heal_ok, heal_msg = auto_heal_warp_endpoint(timeout=1.0)
+        append_log(KEEPER_LOG_FILE, f"WARP endpoint auto-heal: {heal_msg}")
+        if heal_ok:
+            warp_apply_scope(warp_bin, scope, force_mode=True, set_protocol=True)
             run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
-        except Exception:
-            pass
+            if _wait_ready(warp_bin, scope, 6.0):
+                append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repaired by endpoint heal ✓")
+                return True
+    except Exception as exc:
+        last_err = f"{last_err}; heal error: {exc}"
+    # Never leave WARP disconnected if any old registration is still usable.
+    try:
+        run_warp(["connect"], warp_bin=warp_bin, timeout=12.0)
+    except Exception:
+        pass
 
     append_log(KEEPER_LOG_FILE, f"WARP ({scope}) repair incomplete: {last_err}")
     return False

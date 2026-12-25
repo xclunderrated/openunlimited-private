@@ -965,7 +965,7 @@
       </button>
       <button id="btnDeepReset" class="btn btn-warn"
               data-tip-title="Deep Reset (Caches + Network Route)"
-              data-tip-body="Clears transient local OpenCode caches, resets the /64 blacklist and edge pin, then rotates the active network route. Chat sessions are preserved. It does not reset OpenCode session/project headers or hide your client from the server.">
+              data-tip-body="Clears transient local OpenCode caches, resets the edge pin, then rotates the active network route. The used /64 blacklist is preserved so rate-limited blocks are never reused. Chat sessions are preserved. It does not reset OpenCode session/project headers or hide your client from the server.">
         ⚡ Deep Reset
       </button>
       <button id="btnFixService" class="btn btn-cyan"
@@ -1162,9 +1162,6 @@
                     data-tip-body="IPv6 /64 blocks that hit the daily quota limit and will be skipped automatically during future rotations (capped at 200).">Blacklist</button>
           </div>
           <div class="btn-group">
-            <button id="btnClearBlacklist" class="btn btn-sm" style="display:none"
-                    data-tip-title="Clear /64 Blacklist"
-                    data-tip-body="Wipes the saved burned /64 list (useful after daily quota resets at midnight UTC).">Clear</button>
             <button id="btnCopyLog" class="btn btn-sm"
                     data-tip-title="Copy Current View"
                     data-tip-body="Copies the currently displayed log or blacklist text to your clipboard.">Copy</button>
@@ -1292,8 +1289,6 @@
     if (!state) return;
     const box = $("logBox");
     if (!box) return;
-    const clearBtn = $("btnClearBlacklist");
-    if (clearBtn) clearBtn.style.display = activeTab === "blacklist" ? "inline-flex" : "none";
 
     if (activeTab === "blacklist") {
       const bl = (state.stats && state.stats.blacklist) || [];
@@ -2120,10 +2115,10 @@
   $("btnDeepReset").onclick = () => {
     const mode = currentMode();
     const actionText = mode === "tor"
-      ? "Clears transient OpenCode caches, resets blacklist/edge state, and rotates your Tor circuit for a fresh exit."
+      ? "Clears transient OpenCode caches, preserves the used /64 blacklist, resets the edge pin, and rotates your Tor circuit for a fresh exit."
       : mode === "custom"
-        ? "Clears transient OpenCode caches, resets blacklist/edge state, and switches to the next node in your custom proxy pool."
-        : "Clears transient OpenCode caches, resets the /64 blacklist and edge pin, repairs WARP keys, and rotates your WARP IPv6 identity.";
+        ? "Clears transient OpenCode caches, preserves the used /64 blacklist, resets the edge pin, and switches to the next node in your custom proxy pool."
+        : "Clears transient OpenCode caches, preserves the used /64 blacklist, resets the edge pin, repairs WARP keys, and rotates to a fresh WARP /64.";
     confirmDialog(
       "Deep Reset (Caches + Network Route)?",
       `${actionText}\n\nYour OpenCode projects, chats, and sessions are preserved. This does not reset OpenCode's session/project headers or hide your client from the server; every 2 automatic rotations also runs this reset. Proceed?`,
@@ -2158,7 +2153,6 @@
       renderLogs();
     };
   });
-  $("btnClearBlacklist").onclick = () => runAction("btnClearBlacklist", () => api().clear_blacklist());
   $("btnCopyLog").onclick = () => {
     const txt = ($("logBox") && $("logBox").textContent) || "";
     copyValue(txt, activeTab === "blacklist" ? "blacklist" : `${activeTab} log`);
