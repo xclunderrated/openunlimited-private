@@ -332,6 +332,35 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertIn("2.5.0", reqs)
         self.assertNotIn("2.4.2", reqs)
 
+    def test_github_actions_release_workflow_covers_tests_build_smoke_and_assets(self) -> None:
+        workflow = ROOT / ".github" / "workflows" / "windows-release.yml"
+        self.assertTrue(workflow.is_file())
+        text = workflow.read_text(encoding="utf-8")
+        self.assertFalse((ROOT / "docs" / "github-actions-build.yml").exists())
+        self.assertNotRegex(text, r"xclunderrated/openunlimited(?!-private)")
+        for expected in (
+            "ubuntu-latest",
+            "windows-latest",
+            'python -m unittest discover -s tests -p "test_*.py"',
+            "npm test",
+            "npm run typecheck",
+            "./build.ps1 -Installer",
+            "/SKIPPREREQS=1",
+            "/VERYSILENT",
+            "unins",
+            "gh release create",
+            "gh release upload",
+            "opencode-unlimited-linux.tar.gz",
+            "OpencodeUnlimited-Setup.exe",
+            "OpencodeUnlimited-Multi.exe",
+            "refs/tags/v",
+            "contents: write",
+            "OPENCODE_CONFIG",
+            "auto_resume.flag",
+            "opencode-unlimited-clear.cmd",
+        ):
+            self.assertIn(expected, text)
+
 
 if __name__ == "__main__":
     unittest.main()

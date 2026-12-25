@@ -1,0 +1,269 @@
+name: Windows release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  python-tests:
+    name: Python tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Run offline Python tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+  plugin-tests:
+    name: Plugin tests and typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: plugin/package-lock.json
+
+      - name: Install plugin dependencies
+        working-directory: plugin
+        run: npm ci --no-audit --no-fund
+
+      - name: Run plugin tests
+        working-directory: plugin
+        run: npm test
+
+      - name: Typecheck plugin
+        working-directory: plugin
+        run: npm run typecheck
+
+  build-windows:
+    name: Build and smoke-test Windows release
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: plugin/package-lock.json
+
+      - name: Build portable app and installer
+        shell: pwsh
+        run: ./build.ps1 -Installer
+
+      - name: Smoke test bundled executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $p = Start-Process -FilePath ".\OpencodeUnlimited-Multi.exe" -ArgumentList "--lane", "--help" -PassThru -Wait
+          if ($p.ExitCode -ne 0) {
+            throw "Bundled executable smoke test failed with exit code $($p.ExitCode)"
+          }
+
+      - name: Smoke test silent installer and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = Join-Path (Get-Location) "dist\OpencodeUnlimited-Setup.exe"
+          if (-not (Test-Path -LiteralPath $setup)) {
+            throw "Installer output missing: $setup"
+          }
+
+          $smokeDir = Join-Path $env:RUNNER_TEMP "ouc-installer-smoke"
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          $configPath = Join-Path $smokeDir "opencode.jsonc"
+          $existingPlugin = "/existing/smoke-plugin"
+          @"
+          {
+            // Smoke fixture: existing entries must survive install and uninstall.
+            "plugins": ["$existingPlugin"],
+            "theme": "smoke"
+          }
+          "@ | Set-Content -Path $configPath -Encoding UTF8
+
+          # Keep the smoke test hermetic and away from any pre-existing user config.
+          $env:OPENCODE_CONFIG = $configPath
+
+          $installDir = Join-Path $env:LOCALAPPDATA "Programs\OpencodeUnlimited"
+          $destDir = Join-Path $env:LOCALAPPDATA "opencode-unlimited"
+          $setupLog = Join-Path $smokeDir "setup.log"
+
+          $install = Start-Process -FilePath $setup `
+            -ArgumentList "/SKIPPREREQS=1", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/LOG=$setupLog" `
+            -PassThru -Wait
+          # /SKIPPREREQS=1 still runs system integration; setup itself must exit cleanly
+          # even when OpenCode is not installed on the runner.
+          if ($install.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $setupLog) { Get-Content -LiteralPath $setupLog | Select-Object -Last 80 }
+            throw "Silent installer failed with exit code $($install.ExitCode)"
+          }
+
+          $required = @(
+            (Join-Path $installDir "OpencodeUnlimited-Multi.exe"),
+            (Join-Path $destDir "bin\opencode.cmd"),
+            (Join-Path $destDir "bin\opencode-unlimited-clear.cmd"),
+            (Join-Path $destDir "plugin\package.json"),
+            (Join-Path $destDir "plugin\src\index.ts"),
+            (Join-Path $destDir "plugin\src\tui.tsx")
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path -LiteralPath $path)) {
+              throw "Missing expected installed file after silent install: $path"
+            }
+          }
+
+          $clearCmd = Get-Content -Raw -LiteralPath (Join-Path $destDir "bin\opencode-unlimited-clear.cmd")
+          if ($clearCmd -notmatch "--clear") {
+            throw "Clear wrapper does not invoke --clear"
+          }
+          $flagPath = Join-Path $destDir "lane\auto_resume.flag"
+          if (-not (Test-Path -LiteralPath $flagPath)) {
+            throw "auto_resume.flag was not created"
+          }
+          if ((Get-Content -Raw -LiteralPath $flagPath).Trim() -ne "1") {
+            throw "auto_resume.flag was not enabled by default"
+          }
+
+          $expectedPlugin = [System.IO.Path]::GetFullPath((Join-Path $destDir "plugin")).TrimEnd('\')
+          $cfg = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
+          if (@($cfg.plugins).Count -ne 2) {
+            throw "Expected existing + deployed plugin entries, got: $($cfg.plugins -join ', ')"
+          }
+          if (-not (@($cfg.plugins) -contains $existingPlugin)) {
+            throw "Existing plugin entry was not preserved on install"
+          }
+          $deployed = @($cfg.plugins | Where-Object { $_.Trim().TrimEnd('\') -ieq $expectedPlugin })
+          if ($deployed.Count -ne 1) {
+            throw "Deployed plugin path missing from config: $($cfg.plugins -join ', ')"
+          }
+          if ($cfg.theme -ne "smoke") {
+            throw "Existing config values were not preserved on install"
+          }
+          if (-not (Test-Path -LiteralPath "$configPath.bak")) {
+            throw "Config backup (.bak) was not written"
+          }
+
+          $uninstaller = Get-ChildItem -LiteralPath $installDir -Filter "unins*.exe" | Select-Object -First 1
+          if (-not $uninstaller) {
+            throw "Uninstaller not found in $installDir"
+          }
+          $uninstall = Start-Process -FilePath $uninstaller.FullName `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" `
+            -PassThru -Wait
+          if ($uninstall.ExitCode -ne 0) {
+            throw "Silent uninstall failed with exit code $($uninstall.ExitCode)"
+          }
+
+          $cfgAfter = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
+          $remaining = @($cfgAfter.plugins)
+          if ($remaining -notcontains $existingPlugin) {
+            throw "Existing plugin entry was removed by uninstall"
+          }
+          if (@($remaining | Where-Object { $_ -and ($_.Trim().TrimEnd('\') -ieq $expectedPlugin) }).Count -ne 0) {
+            throw "Owned plugin entry survived uninstall: $($remaining -join ', ')"
+          }
+          if ($cfgAfter.theme -ne "smoke") {
+            throw "Existing config values were not preserved on uninstall"
+          }
+          if (Test-Path -LiteralPath (Join-Path $destDir "plugin")) {
+            throw "Owned plugin directory survived uninstall"
+          }
+
+          if (Test-Path -LiteralPath $env:OPENCODE_CONFIG) {
+            Remove-Item -LiteralPath $env:OPENCODE_CONFIG -Force -ErrorAction SilentlyContinue
+          }
+          if (Test-Path -LiteralPath "$configPath.bak") {
+            Remove-Item -LiteralPath "$configPath.bak" -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Stage Windows release assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          Copy-Item -LiteralPath "OpencodeUnlimited-Multi.exe" -Destination "release-assets\OpencodeUnlimited-Multi.exe" -Force
+          Copy-Item -LiteralPath "dist\OpencodeUnlimited-Setup.exe" -Destination "release-assets\OpencodeUnlimited-Setup.exe" -Force
+
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets/
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [python-tests, plugin-tests, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets
+
+      - name: Build Linux source tarball
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          git archive --format=tar.gz --prefix=openunlimited-private/ \
+            -o release-assets/opencode-unlimited-linux.tar.gz HEAD
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Opencode Unlimited $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" \
+            release-assets/OpencodeUnlimited-Setup.exe \
+            release-assets/OpencodeUnlimited-Multi.exe \
+            release-assets/opencode-unlimited-linux.tar.gz \
+            --clobber
