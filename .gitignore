@@ -1,4 +1,4 @@
-# Opencode Unlimited v2.4.2
+# Opencode Unlimited v2.5.0
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -11,10 +11,14 @@ venv/
 # Build artifacts
 build/
 dist/*
-!dist/OpencodeUnlimited-Setup.exe
+!dist/.gitkeep
+/OpencodeUnlimited-Multi.exe
 /OpencodeUnlimited-Setup.exe
+installer/payload/*
+!installer/payload/.gitkeep
 *.spec
 .build-tmp/
+.superpowers/
 
 # OS metadata
 Thumbs.db

@@ -256,5 +256,82 @@ class WindowsPluginDeployTests(unittest.TestCase):
             self.assertFalse(fx.dest.exists())
 
 
+class ReleasePackagingTests(unittest.TestCase):
+    def test_installer_metadata_version_and_repo_urls(self) -> None:
+        iss = (ROOT / "installer" / "OpencodeUnlimited-Setup.iss").read_text(encoding="utf-8")
+        self.assertIn("AppVersion=2.5.0", iss)
+        self.assertIn("AppVerName=Opencode Unlimited 2.5.0", iss)
+        self.assertIn("VersionInfoVersion=2.5.0.0", iss)
+        self.assertIn(
+            "AppPublisherURL=https://github.com/xclunderrated/openunlimited-private",
+            iss,
+        )
+        self.assertIn(
+            "AppSupportURL=https://github.com/xclunderrated/openunlimited-private/issues",
+            iss,
+        )
+        self.assertIn(
+            "AppUpdatesURL=https://github.com/xclunderrated/openunlimited-private/releases",
+            iss,
+        )
+        self.assertNotRegex(iss, r"xclunderrated/openunlimited(?!-private)")
+        self.assertNotIn("2.4.2", iss)
+
+    def test_installer_skip_prereqs_gates_setup_but_keeps_system_integration(self) -> None:
+        iss = (ROOT / "installer" / "OpencodeUnlimited-Setup.iss").read_text(encoding="utf-8")
+        self.assertIn("function IsSkipPrereqs(): Boolean;", iss)
+        self.assertIn("SkipPrereqs := IsSkipPrereqs();", iss)
+        self.assertIn("SKIPPREREQS", iss)
+        init_start = iss.index("procedure InitializeWizard;")
+        init_end = iss.index("function ShouldSkipPage", init_start)
+        init_body = iss[init_start:init_end]
+        self.assertIn("if SkipPrereqs then", init_body)
+        self.assertIn("CreatePrereqPage();", init_body)
+        nxt_start = iss.index("function NextButtonClick")
+        nxt_end = iss.index("// Post-install", nxt_start)
+        nxt_body = iss[nxt_start:nxt_end]
+        self.assertIn("if SkipPrereqs then", nxt_body)
+        self.assertIn("wpReady", nxt_body)
+        post_start = iss.index("if CurStep = ssPostInstall then")
+        post_body = iss[post_start:]
+        skip_idx = post_body.index("if SkipPrereqs then")
+        run_idx = post_body.index("RunSystemIntegration();")
+        self.assertLess(skip_idx, run_idx)
+        between = post_body[skip_idx:run_idx]
+        self.assertIn("InstallWarpFromTemp();", between)
+        self.assertIn("InstallCliFromTemp();", between)
+
+    def test_readme_documents_public_release_and_platform_chooser(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("https://github.com/xclunderrated/openunlimited-private", readme)
+        self.assertIn("releases/latest/download/OpencodeUnlimited-Setup.exe", readme)
+        self.assertIn("releases/latest/download/OpencodeUnlimited-Multi.exe", readme)
+        self.assertNotRegex(readme, r"xclunderrated/openunlimited(?!-private)")
+        self.assertNotIn("repository is private", readme.lower())
+        self.assertIn("2.5.0", readme)
+        self.assertIn("## Linux", readme)
+        self.assertIn("## Windows", readme)
+        self.assertIn("right sidebar", readme.lower())
+        self.assertIn("10 seconds", readme.lower())
+        self.assertIn("blacklist", readme.lower())
+        self.assertNotIn("resets the /64 blacklist", readme)
+        self.assertIn("plugin", readme.lower())
+
+    def test_stale_binaries_are_removed_and_build_outputs_ignored(self) -> None:
+        self.assertFalse((ROOT / "OpencodeUnlimited-Multi.exe").exists())
+        self.assertFalse((ROOT / "installer" / "payload" / "OpencodeUnlimited-Multi.exe").exists())
+        self.assertFalse((ROOT / "dist" / "OpencodeUnlimited-Setup.exe").exists())
+        self.assertTrue((ROOT / "installer" / "payload" / ".gitkeep").exists())
+        self.assertTrue((ROOT / "dist" / ".gitkeep").exists())
+        ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("/OpencodeUnlimited-Multi.exe", ignore)
+        self.assertIn("installer/payload/*", ignore)
+        self.assertIn("!installer/payload/.gitkeep", ignore)
+        self.assertIn("!dist/.gitkeep", ignore)
+        reqs = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("2.5.0", reqs)
+        self.assertNotIn("2.4.2", reqs)
+
+
 if __name__ == "__main__":
     unittest.main()

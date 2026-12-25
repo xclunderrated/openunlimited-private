@@ -198,7 +198,7 @@ if [ -f "$DEST/lane/auto_resume.flag" ]; then
   AR="$(tr -d '[:space:]' < "$DEST/lane/auto_resume.flag")"
 fi
 if [ "$AR" = "1" ]; then
-  ok "auto-resume: enabled (sends 'continue' + resumes paused /goals after 50 seconds)"
+  ok "auto-resume: enabled (sends 'continue' + resumes paused /goals after 10 seconds)"
 else
   ok "auto-resume: disabled (manual resume only)"
 fi

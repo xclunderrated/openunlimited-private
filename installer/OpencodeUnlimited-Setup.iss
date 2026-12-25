@@ -1,5 +1,5 @@
 ; =====================================================================
-; Opencode Unlimited v2.4.2 - Inno Setup 7 installer script
+; Opencode Unlimited v2.5.0 - Inno Setup 7 installer script
 ; Fork maintained, crafted & built by cluWu.
 ; Upstream Opencode Unlimited by Avatar (ShadowySphinX) - MIT License.
 ; =====================================================================
@@ -7,12 +7,12 @@
 [Setup]
 AppId={{2E9B2CB5-B106-4C41-8436-7F0D65E45260}
 AppName=Opencode Unlimited
-AppVersion=2.4.2
-AppVerName=Opencode Unlimited 2.4.2
+AppVersion=2.5.0
+AppVerName=Opencode Unlimited 2.5.0
 AppPublisher=cluWu
-AppPublisherURL=https://github.com/xclunderrated/openunlimited
-AppSupportURL=https://github.com/xclunderrated/openunlimited/issues
-AppUpdatesURL=https://github.com/xclunderrated/openunlimited/releases
+AppPublisherURL=https://github.com/xclunderrated/openunlimited-private
+AppSupportURL=https://github.com/xclunderrated/openunlimited-private/issues
+AppUpdatesURL=https://github.com/xclunderrated/openunlimited-private/releases
 DefaultDirName={localappdata}\Programs\OpencodeUnlimited
 UsePreviousAppDir=yes
 DisableDirPage=auto
@@ -33,9 +33,9 @@ UninstallDisplayName=Opencode Unlimited
 VersionInfoCompany=cluWu
 VersionInfoDescription=Opencode Unlimited Setup - crafted & built by cluWu
 VersionInfoProductName=Opencode Unlimited
-VersionInfoTextVersion=2.4.2
-VersionInfoProductTextVersion=2.4.2
-VersionInfoVersion=2.4.2.0
+VersionInfoTextVersion=2.5.0
+VersionInfoProductTextVersion=2.5.0
+VersionInfoVersion=2.5.0.0
 VersionInfoCopyright=Copyright (c) 2026 cluWu (fork modifications) and Avatar / ShadowySphinX (upstream). MIT License.
 Compression=lzma2/max
 SolidCompression=yes
@@ -99,6 +99,7 @@ var
   WantWarp, WantWebView2, WantDesktop, WantCli: Boolean;
   PostInstallFailures: String;
   ExistingInstallDir, ExistingInstallVersion: String;
+  SkipPrereqs: Boolean;
 
 // ---------------------------------------------------------------------
 // Existing installation detection (updates custom install locations)
@@ -137,6 +138,18 @@ begin
         FoundVersion := V;
     end;
   end;
+end;
+
+// ---------------------------------------------------------------------
+// Optional prerequisite skip (used by CI and offline/silent installs)
+// ---------------------------------------------------------------------
+
+function IsSkipPrereqs(): Boolean;
+var
+  Value: String;
+begin
+  Value := LowerCase(Trim(ExpandConstant('{param:SKIPPREREQS|0}')));
+  Result := (Value = '1') or (Value = 'true') or (Value = 'yes');
 end;
 
 // ---------------------------------------------------------------------
@@ -506,36 +519,54 @@ begin
   else
     Log('No existing Opencode Unlimited installation detected; using default directory.');
 
-  HasWarp := DetectWarp(WarpPath);
-  HasWebView2 := DetectWebView2(WebViewVer);
-  HasDesktop := DetectDesktop(DesktopPath);
-  HasCli := DetectCli(CliPath);
-
   PostInstallFailures := '';
-  // Silent installs use the same defaults as the prerequisite page.
-  WantWarp := not HasWarp;
-  WantWebView2 := not HasWebView2;
-  WantDesktop := not HasDesktop;
-  WantCli := False;
+  SkipPrereqs := IsSkipPrereqs();
 
-  Log('Prerequisite mode: online download');
-  Log('Prerequisite detection:');
-  if HasWarp then Log('  WARP: ' + WarpPath) else Log('  WARP: missing');
-  if HasWebView2 then Log('  WebView2: ' + WebViewVer) else Log('  WebView2: missing');
-  if HasDesktop then Log('  OpenCode Desktop: ' + DesktopPath) else Log('  OpenCode Desktop: missing');
-  if HasCli then Log('  OpenCode CLI: ' + CliPath) else Log('  OpenCode CLI: missing');
+  if SkipPrereqs then
+  begin
+    HasWarp := False;
+    HasWebView2 := False;
+    HasDesktop := False;
+    HasCli := False;
+    WantWarp := False;
+    WantWebView2 := False;
+    WantDesktop := False;
+    WantCli := False;
+    Log('Prerequisite detection, downloads, and installs skipped (/SKIPPREREQS=1).');
+  end
+  else
+  begin
+    HasWarp := DetectWarp(WarpPath);
+    HasWebView2 := DetectWebView2(WebViewVer);
+    HasDesktop := DetectDesktop(DesktopPath);
+    HasCli := DetectCli(CliPath);
+
+    // Silent installs use the same defaults as the prerequisite page.
+    WantWarp := not HasWarp;
+    WantWebView2 := not HasWebView2;
+    WantDesktop := not HasDesktop;
+    WantCli := False;
+
+    Log('Prerequisite mode: online download');
+    Log('Prerequisite detection:');
+    if HasWarp then Log('  WARP: ' + WarpPath) else Log('  WARP: missing');
+    if HasWebView2 then Log('  WebView2: ' + WebViewVer) else Log('  WebView2: missing');
+    if HasDesktop then Log('  OpenCode Desktop: ' + DesktopPath) else Log('  OpenCode Desktop: missing');
+    if HasCli then Log('  OpenCode CLI: ' + CliPath) else Log('  OpenCode CLI: missing');
+  end;
 
   DownloadPage := CreateDownloadPage('Downloading prerequisites',
     'Setup is downloading the selected components from their official sources. This may take several minutes.', nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
 
-  CreatePrereqPage();
+  if not SkipPrereqs then
+    CreatePrereqPage();
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   if (PrereqPage <> nil) and (PageID = PrereqPage.ID) then
-    Result := HasWarp and HasWebView2 and HasDesktop
+    Result := SkipPrereqs or (HasWarp and HasWebView2 and HasDesktop)
   else
     Result := False;
 end;
@@ -555,6 +586,13 @@ begin
   if MemoTasksInfo <> '' then
     S := S + MemoTasksInfo + NewLine;
   S := S + NewLine + 'Prerequisites:' + NewLine;
+
+  if SkipPrereqs then
+  begin
+    S := S + Space + 'Skipped (/SKIPPREREQS=1).' + NewLine;
+    Result := S;
+    Exit;
+  end;
 
   S := S + Space + 'Cloudflare WARP: ';
   if HasWarp then S := S + 'already installed'
@@ -657,6 +695,12 @@ begin
 
   if CurPageID = wpReady then
   begin
+    if SkipPrereqs then
+    begin
+      Log('Prerequisites: skipped (/SKIPPREREQS=1).');
+      Exit;
+    end;
+
     if not (WantWarp or WantWebView2 or WantDesktop or WantCli) then
     begin
       Log('Prerequisites: nothing selected for download.');
@@ -902,10 +946,17 @@ begin
   begin
     PostInstallFailures := '';
     Log('Post-install: installing selected prerequisites and running system integration.');
-    InstallWarpFromTemp();
-    InstallWebView2FromTemp();
-    InstallDesktopFromTemp();
-    InstallCliFromTemp();
+    if SkipPrereqs then
+    begin
+      Log('Prerequisites: skipping installs (/SKIPPREREQS=1).');
+    end
+    else
+    begin
+      InstallWarpFromTemp();
+      InstallWebView2FromTemp();
+      InstallDesktopFromTemp();
+      InstallCliFromTemp();
+    end;
     RunSystemIntegration();
 
     if PostInstallFailures <> '' then
