@@ -32,11 +32,11 @@ POLL_SECONDS = 10
 COOLDOWN_SECONDS = 75
 MAX_COOLDOWN_SECONDS = 600
 QUIET_RESET_SECONDS = 900
-MAX_HOP_TRIES = 4
+MAX_HOP_TRIES = 8
 BLACKLIST_MAX = 200
 MAX_READ_BYTES = 50_000_000
 SELF_RESUME_SUPPRESS_SECONDS = 0.0
-AUTO_RESUME_DELAY_SECONDS = 50.0
+AUTO_RESUME_DELAY_SECONDS = 10.0
 PERIODIC_HOP_SECONDS = 1200
 STREAM_INCOMPLETE_MARKER = "OpenAI Chat stream ended without finish_reason"
 AUTO_DEEP_RESET_EVERY = 2
@@ -158,20 +158,64 @@ def _save_state(state: dict) -> None:
         pass
 
 
+_HISTORY_ROTATE_RE = re.compile(r"rotated #\d+:\s*(\S*)\s*->\s*(\S+)")
+_HISTORY_WALL_RE = re.compile(r"wall detected — rotating WARP /64 \(was:\s*([^\s)]+)\)")
+
+
+def _seed_blacklist_from_history(state: dict) -> int:
+    """Import every /64 ever seen in the guard log into the used-IP blacklist.
+
+    The state file may have lost history across older deep resets or reinstall;
+    the guard log retains all previously rotated/observed prefixes.  Seeding
+    here guarantees Cloudflare-assigned used blocks are never accepted again.
+    """
+    try:
+        text = GUARD_LOG_FILE.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return 0
+    before = {normalize_v6_64(str(x)) for x in state.get("blacklist", []) if x}
+    found = 0
+    for line in text.splitlines():
+        match = _HISTORY_ROTATE_RE.search(line)
+        if match:
+            for addr in match.groups():
+                prefix = normalize_v6_64(addr)
+                if prefix and prefix not in before:
+                    _blacklist_add(state, prefix)
+                    before.add(prefix)
+                    found += 1
+            continue
+        match = _HISTORY_WALL_RE.search(line)
+        if match:
+            prefix = normalize_v6_64(match.group(1))
+            if prefix and prefix not in before:
+                _blacklist_add(state, prefix)
+                before.add(prefix)
+                found += 1
+    return found
+
+
 def _load_state() -> dict:
     if not GUARD_STATE_FILE.is_file():
         state = _default_state(_log_size())
+        _seed_blacklist_from_history(state)
         _save_state(state)
         return state
     try:
         data = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            return {**_default_state(), **data}
+            state = {**_default_state(), **data}
+            if _seed_blacklist_from_history(state):
+                _save_state(state)
+            return state
     except Exception:
         pass
     # Corrupt/unreadable state: start at the current end of the log so old
     # quota errors do not trigger an immediate spurious rotation.
-    return _default_state(_log_size())
+    state = _default_state(_log_size())
+    _seed_blacklist_from_history(state)
+    _save_state(state)
+    return state
 
 
 def _reload_shared_fields(state: dict) -> None:
@@ -992,10 +1036,10 @@ def _rotate(
             break
 
         if not new_v6 and not tunnel_failed:
-            append_log(GUARD_LOG_FILE, "everything blacklisted — recycling oldest block")
-            cand = hop_once(warp_bin, max_reg_tries=5)
-            if cand:
-                new_v6 = cand
+            append_log(
+                GUARD_LOG_FILE,
+                "all attempts returned blacklisted /64s — refusing to reuse a used IP; wall stays queued",
+            )
 
     if new_v6:
         done_at = time.time()

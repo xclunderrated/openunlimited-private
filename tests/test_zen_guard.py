@@ -148,9 +148,9 @@ class ZenGuardTests(unittest.TestCase):
             zg._rotate(state, None, "ses_quota")
 
         dispatch.assert_not_called()
-        self.assertEqual(zg.AUTO_RESUME_DELAY_SECONDS, 50.0)
+        self.assertEqual(zg.AUTO_RESUME_DELAY_SECONDS, 10.0)
         self.assertEqual(state["resume_session"], "ses_quota")
-        self.assertEqual(state["resume_due_at"], 1000.0 + 50.0)
+        self.assertEqual(state["resume_due_at"], 1000.0 + 10.0)
         self.assertEqual(state["pending_session"], "")
         self.assertEqual(state["suppress_wall_until"], 0.0)
         self.assertEqual(state["hops"], 1)
@@ -188,13 +188,13 @@ class ZenGuardTests(unittest.TestCase):
         with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
              mock.patch.object(zg, "_save_state") as save_state, \
              mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
-            self.assertFalse(zg._dispatch_due_auto_resume(state, now=1049.0))
+            self.assertFalse(zg._dispatch_due_auto_resume(state, now=1009.0))
             dispatch.assert_not_called()
             save_state.assert_not_called()
             self.assertEqual(state["resume_session"], "ses_stopped")
-            self.assertEqual(state["resume_due_at"], 1050.0)
+            self.assertEqual(state["resume_due_at"], 1010.0)
 
-            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1050.0))
+            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1010.0))
             dispatch.assert_called_once_with("ses_stopped", 1000.0)
             self.assertEqual(state["resume_session"], "")
             self.assertEqual(state["resume_due_at"], 0.0)
@@ -227,11 +227,11 @@ class ZenGuardTests(unittest.TestCase):
     def test_due_auto_resume_discards_schedule_when_disabled(self) -> None:
         state = zg._default_state()
         state["resume_session"] = "ses_stopped"
-        state["resume_due_at"] = 1050.0
+        state["resume_due_at"] = 1010.0
         with mock.patch.object(zg, "_auto_resume_enabled", return_value=False), \
              mock.patch.object(zg, "_save_state") as save_state, \
              mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
-            self.assertFalse(zg._dispatch_due_auto_resume(state, now=1050.0))
+            self.assertFalse(zg._dispatch_due_auto_resume(state, now=1010.0))
         dispatch.assert_not_called()
         save_state.assert_called_once()
         self.assertEqual(state["resume_session"], "")
@@ -245,14 +245,14 @@ class ZenGuardTests(unittest.TestCase):
             zg._queue_auto_resume(state, "ses_first")
         with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
              mock.patch.object(zg, "append_log"), \
-             mock.patch.object(zg.time, "time", return_value=1030.0):
+             mock.patch.object(zg.time, "time", return_value=1005.0):
             zg._queue_auto_resume(state, "ses_second")
         self.assertEqual(state["resume_session"], "ses_second")
-        # The new wall only queues ses_second for 1080; ses_first stays due 1050.
-        self.assertEqual(state["resume_due_at"], 1050.0)
+        # The new wall only queues ses_second for 1015; ses_first stays due 1010.
+        self.assertEqual(state["resume_due_at"], 1010.0)
         self.assertEqual(
             state["resume_queued_at"],
-            {"ses_first": 1000.0, "ses_second": 1030.0},
+            {"ses_first": 1000.0, "ses_second": 1005.0},
         )
 
     def test_per_session_resume_timers_dispatch_independently(self) -> None:
@@ -263,25 +263,25 @@ class ZenGuardTests(unittest.TestCase):
             zg._queue_auto_resume(state, "ses_first")
         with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
              mock.patch.object(zg, "append_log"), \
-             mock.patch.object(zg.time, "time", return_value=1030.0):
+             mock.patch.object(zg.time, "time", return_value=1005.0):
             zg._queue_auto_resume(state, "ses_second")
         with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
              mock.patch.object(zg, "_save_state") as save_state, \
              mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
-            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1050.0))
+            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1010.0))
             self.assertEqual(dispatch.call_args_list, [mock.call("ses_first", 1000.0)])
             self.assertEqual(state["resume_sessions"], ["ses_second"])
             self.assertEqual(state["resume_session"], "ses_second")
-            self.assertEqual(state["resume_queued_at"], {"ses_second": 1030.0})
-            self.assertEqual(state["resume_due_at"], 1080.0)
+            self.assertEqual(state["resume_queued_at"], {"ses_second": 1005.0})
+            self.assertEqual(state["resume_due_at"], 1015.0)
             save_state.assert_called_once()
 
-            self.assertFalse(zg._dispatch_due_auto_resume(state, now=1079.0))
+            self.assertFalse(zg._dispatch_due_auto_resume(state, now=1014.0))
             dispatch.assert_called_once()
-            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1080.0))
+            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1015.0))
             self.assertEqual(
                 dispatch.call_args_list,
-                [mock.call("ses_first", 1000.0), mock.call("ses_second", 1030.0)],
+                [mock.call("ses_first", 1000.0), mock.call("ses_second", 1005.0)],
             )
             self.assertEqual(state["resume_sessions"], [])
             self.assertEqual(state["resume_session"], "")
@@ -294,7 +294,7 @@ class ZenGuardTests(unittest.TestCase):
         state["resume_sessions"] = ["ses_d659"]
         state["resume_session"] = "ses_d659"
         state["resume_queued_at"] = {"ses_d659": 1034.0}
-        state["resume_due_at"] = 1084.0
+        state["resume_due_at"] = 1044.0
         state["pending_sessions"] = ["ses_d589"]
         state["pending_session"] = "ses_d589"
         events = [{"timestamp": 1028.654, "sessions": ["ses_d589"]}]
@@ -311,7 +311,7 @@ class ZenGuardTests(unittest.TestCase):
             state["resume_queued_at"],
             {"ses_d659": 1034.0, "ses_d589": 1044.0},
         )
-        self.assertEqual(state["resume_due_at"], 1084.0)
+        self.assertEqual(state["resume_due_at"], 1044.0)
 
     def test_fresh_wall_after_completed_rotation_still_requests_rotation(self) -> None:
         state = zg._default_state()
@@ -351,21 +351,21 @@ class ZenGuardTests(unittest.TestCase):
             zg._queue_auto_resume(state, "ses_first")
         with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
              mock.patch.object(zg, "append_log"), \
-             mock.patch.object(zg.time, "time", return_value=1030.0):
+             mock.patch.object(zg.time, "time", return_value=1005.0):
             zg._queue_auto_resume(state, "ses_second")
 
         self.assertEqual(state["resume_sessions"], ["ses_first", "ses_second"])
         self.assertEqual(
             state["resume_queued_at"],
-            {"ses_first": 1000.0, "ses_second": 1030.0},
+            {"ses_first": 1000.0, "ses_second": 1005.0},
         )
         with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
              mock.patch.object(zg, "_save_state"), \
              mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
-            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1080.0))
+            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1015.0))
         self.assertEqual(
             dispatch.call_args_list,
-            [mock.call("ses_first", 1000.0), mock.call("ses_second", 1030.0)],
+            [mock.call("ses_first", 1000.0), mock.call("ses_second", 1005.0)],
         )
         self.assertEqual(state["resume_queued_at"], {})
 
@@ -477,18 +477,18 @@ class ZenGuardTests(unittest.TestCase):
 
         self.assertEqual(state.get("resume_sessions"), ["ses_one", "ses_two"])
         self.assertEqual(state["resume_session"], "ses_two")
-        self.assertEqual(state["resume_due_at"], 1050.0)
+        self.assertEqual(state["resume_due_at"], 1010.0)
         self.assertEqual(state.get("pending_sessions"), [])
 
     def test_due_auto_resume_dispatches_all_queued_sessions(self) -> None:
         state = zg._default_state()
         state["resume_sessions"] = ["ses_one", "ses_two"]
         state["resume_session"] = "ses_two"
-        state["resume_due_at"] = 1050.0
+        state["resume_due_at"] = 1010.0
         with mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
              mock.patch.object(zg, "_save_state") as save_state, \
              mock.patch.object(zg, "_dispatch_auto_resume") as dispatch:
-            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1050.0))
+            self.assertTrue(zg._dispatch_due_auto_resume(state, now=1010.0))
 
         self.assertEqual(
             dispatch.call_args_list,
@@ -844,6 +844,94 @@ class ZenGuardTests(unittest.TestCase):
 
         periodic.assert_called_once_with(state, None, 1000.0, 0.0)
         attempt.assert_not_called()
+
+    def test_load_state_seeds_blacklist_from_guard_log_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_file = root / "state.json"
+            log_file = root / "guard.log"
+            state_file.write_text(
+                json.dumps({"hops": 3, "blacklist": ["2a09:bac5:4847:2e6e::"]}),
+                encoding="utf-8",
+            )
+            log_file.write_text(
+                "12-25 12:27:01 rotated #125: "
+                "2a09:bac5:4847:2e6e::4a0:5 -> 2a09:bac5:4843:2541::3b6:6b ✓\n"
+                "12-25 13:44:21 wall detected — rotating WARP /64 "
+                "(was: 2a09:bac1:41a0:10::3b6:60)\n"
+                "12-25 13:46:07 rotated #129:  -> "
+                "2a09:bac5:4847:2c5a::46b:51 ✓\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(zg, "GUARD_STATE_FILE", state_file), \
+                 mock.patch.object(zg, "GUARD_LOG_FILE", log_file), \
+                 mock.patch.object(zg, "LANE_DIR", root / "lane"):
+                state = zg._load_state()
+
+            for prefix in (
+                "2a09:bac5:4847:2e6e::",
+                "2a09:bac5:4843:2541::",
+                "2a09:bac1:41a0:10::",
+                "2a09:bac5:4847:2c5a::",
+            ):
+                self.assertIn(prefix, state["blacklist"])
+            saved = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertIn("2a09:bac5:4847:2c5a::", saved["blacklist"])
+
+    def test_warp_rotate_refuses_reused_prefix_when_all_attempts_blacklisted(self) -> None:
+        proxy_chain = types.ModuleType("proxy_chain")
+        proxy_chain.get_egress_config = lambda: {"mode": "warp", "warp_scope": "isolated"}
+
+        state = zg._default_state()
+        old = "2a09:bac1:41a0:10::3b6:60"
+        burnt_1 = "2a09:bac1:4180:10::46b:65"
+        burnt_2 = "2a09:bac1:41c0:10::46b:72"
+        state["current"] = old
+        state["blacklist"] = [
+            zg.normalize_v6_64(old),
+            zg.normalize_v6_64(burnt_1),
+            zg.normalize_v6_64(burnt_2),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(sys.modules, {"proxy_chain": proxy_chain}), \
+             mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log") as append_log, \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_maybe_auto_deep_reset"), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "_queue_auto_resume") as queue_resume, \
+             mock.patch.object(zg, "find_warp_cli", return_value="/bin/true"), \
+             mock.patch.object(zg, "warp_scope_ready", return_value=True), \
+             mock.patch.object(zg, "get_egress_v6", return_value=old), \
+             mock.patch.object(
+                 zg,
+                 "hop_once",
+                 side_effect=[burnt_1, burnt_2] * zg.MAX_HOP_TRIES,
+             ) as hop_once, \
+             mock.patch.object(zg, "keeper_pause_ctx", return_value=mock.MagicMock()), \
+             mock.patch.dict(
+                 sys.modules, {"ouc_common": sys.modules.get("ouc_common")}
+             ), \
+             mock.patch.object(zg.time, "time", return_value=1000.0):
+            ouc = sys.modules.get("ouc_common")
+            lane_patch = (
+                mock.patch.object(ouc, "LANE_DIR", Path(tmp))
+                if ouc is not None
+                else mock.patch.object(zg, "_save_state")
+            )
+            with lane_patch:
+                zg._rotate(state, "/bin/true", "ses_quota", queue_resume=True)
+
+        self.assertEqual(hop_once.call_count, zg.MAX_HOP_TRIES)
+        queue_resume.assert_not_called()
+        self.assertEqual(state.get("resume_sessions"), [])
+        self.assertEqual(state["current"], old)
+        self.assertEqual(state["hops"], 0)
+        self.assertTrue(state["pending_wall"])
+        self.assertEqual(state["cooldown_until"], 1075)
+        logged = " ".join(str(c.args[1]) for c in append_log.call_args_list if len(c.args) > 1)
+        self.assertIn("refusing to reuse a used IP", logged)
 
 
 if __name__ == "__main__":
