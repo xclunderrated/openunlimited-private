@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.request
+from pathlib import Path
 
 from ouc_common import (
+    LANE_DIR,
     find_opencode_cli,
     find_opencode_desktop,
     find_warp_cli,
@@ -126,6 +131,147 @@ def _ensure_lane_up() -> tuple[bool, str]:
     return False, f"Unknown egress mode: {mode}"
 
 
+
+_SESSION_ID_RE = re.compile(r"^ses_[A-Za-z0-9]+$")
+
+
+def _restart_marker_path() -> Path:
+    return Path(LANE_DIR) / "restart_request.json"
+
+
+def _consume_restart_marker(
+    path: Path | None = None,
+    now_ms: int | None = None,
+    max_age_ms: int = 30_000,
+    own_pid: int | None = None,
+) -> str | None:
+    """Consume the one-shot Ctrl+E restart marker written by the plugin.
+
+    Returns a session id (relaunch into it), "" (relaunch with --continue),
+    or None (no usable marker). A marker tagged with a different presserPid
+    is left untouched so only the pressing window's shim relaunches.
+    """
+    marker = Path(path) if path else _restart_marker_path()
+    try:
+        text = marker.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None
+
+    def _delete() -> None:
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    try:
+        payload = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        _delete()
+        return None
+    if not isinstance(payload, dict):
+        _delete()
+        return None
+    presser = payload.get("presserPid")
+    if (
+        own_pid is not None
+        and isinstance(presser, (int, float))
+        and int(presser) != own_pid
+    ):
+        return None
+    _delete()
+    ts = payload.get("ts")
+    if not isinstance(ts, (int, float)):
+        return None
+    now = int(time.time() * 1000) if now_ms is None else now_ms
+    age = now - ts
+    if age < -5000 or age > max_age_ms:
+        return None
+    sid = payload.get("sessionID")
+    if isinstance(sid, str) and _SESSION_ID_RE.fullmatch(sid):
+        return sid
+    return ""
+
+
+def _apply_session(args: list[str], session_id: str) -> list[str]:
+    """Strip existing --session/--continue flags, then append the new one."""
+    out: list[str] = []
+    skip_next = False
+    for arg in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in ("--session", "-s"):
+            skip_next = True
+            continue
+        if arg.startswith("--session=") or arg in ("--continue", "-c"):
+            continue
+        out.append(arg)
+    if session_id:
+        out.extend(["--session", session_id])
+    else:
+        out.append("--continue")
+    return out
+
+
+def _egress_ready(proxy_url: str) -> bool:
+    """True when the ephemeral lane proxy can reach the internet (fresh WARP up)."""
+    try:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        )
+        req = urllib.request.Request("https://api6.ipify.org")
+        with opener.open(req, timeout=5) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _wait_for_fresh_egress(
+    proxy_url: str,
+    check=None,
+    timeout_s: float = 60.0,
+    interval_s: float = 1.0,
+) -> bool:
+    """Wait for the post-hop WARP egress before reopening the pressing window."""
+    ready = check or (lambda: _egress_ready(proxy_url))
+    print(
+        "[opencode] restart requested — waiting for fresh WARP egress…",
+        file=sys.stderr,
+        flush=True,
+    )
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            if ready():
+                return True
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            print(
+                "[opencode] egress wait timed out — opening anyway "
+                "(keeper will keep repairing WARP)",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        time.sleep(interval_s)
+
+
+def _supervise(args: list[str], run_once, wait_fn=None) -> int:
+    """Run opencode via run_once, relaunching this session after a Ctrl+E marker."""
+    wait = wait_fn or (lambda: True)
+    current = list(args)
+    while True:
+        rc = run_once(current)
+        marker = _consume_restart_marker(own_pid=os.getpid())
+        if marker is None:
+            return rc
+        current = _apply_session(current, marker)
+        if os.environ.get("OUC_NO_CLOSE_ALL") != "1":
+            wait()
+
 def main() -> int:
     args = sys.argv[1:]
 
@@ -191,13 +337,17 @@ def main() -> int:
     elif _should_add_standalone(launch_args):
         launch_args = ["--standalone", *launch_args]
 
-    cmd = [target, *launch_args]
-    if target.lower().endswith((".cmd", ".bat")):
-        cmd = [os.environ.get("COMSPEC", "cmd.exe"), "/c", *cmd]
+    def _run_once(current_args: list[str]) -> int:
+        cmd = [target, *current_args]
+        if target.lower().endswith((".cmd", ".bat")):
+            cmd = [os.environ.get("COMSPEC", "cmd.exe"), "/c", *cmd]
+        return subprocess.run(cmd, env=env).returncode
 
     try:
-        proc = subprocess.run(cmd, env=env)
-        return proc.returncode
+        if desktop_mode:
+            return _run_once(launch_args)
+        wait_fn = lambda: _wait_for_fresh_egress(proxy_url)
+        return _supervise(launch_args, _run_once, wait_fn=wait_fn)
     except KeyboardInterrupt:
         return 130
     finally:
