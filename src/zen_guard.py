@@ -37,6 +37,7 @@ BLACKLIST_MAX = 200
 MAX_READ_BYTES = 50_000_000
 SELF_RESUME_SUPPRESS_SECONDS = 0.0
 AUTO_RESUME_DELAY_SECONDS = 50.0
+PERIODIC_HOP_SECONDS = 1200
 STREAM_INCOMPLETE_MARKER = "OpenAI Chat stream ended without finish_reason"
 AUTO_DEEP_RESET_EVERY = 2
 STORED_CLEANUP_INTERVAL_SECONDS = 120
@@ -291,6 +292,15 @@ def _auto_resume_enabled() -> bool:
         return bool(is_auto_resume_enabled())
     except Exception:
         return False
+
+
+def _any_session_active() -> bool:
+    """Fail-closed wrapper: True means real work may be running somewhere."""
+    try:
+        from auto_resume import has_active_sessions
+        return bool(has_active_sessions())
+    except Exception:
+        return True
 
 
 def _self_resume_suppress_until() -> float:
@@ -810,6 +820,7 @@ def _rotate(
     warp_bin: str | None,
     session_id: str = "",
     session_ids: list[str] | None = None,
+    queue_resume: bool = True,
 ) -> None:
     now = time.time()
     if session_ids is not None:
@@ -872,7 +883,8 @@ def _rotate(
         state["suppress_wall_until"] = 0.0
         state["pending_session"] = ""
         state["pending_sessions"] = []
-        _queue_auto_resume(state, sid, targets)
+        if queue_resume:
+            _queue_auto_resume(state, sid, targets)
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Tor rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
         # A client retry can store a fresh limit error while the hop is in flight.
@@ -903,7 +915,8 @@ def _rotate(
         state["suppress_wall_until"] = 0.0
         state["pending_session"] = ""
         state["pending_sessions"] = []
-        _queue_auto_resume(state, sid, targets)
+        if queue_resume:
+            _queue_auto_resume(state, sid, targets)
         _save_state(state)
         append_log(GUARD_LOG_FILE, f"Custom proxy rotated #{state['hops']}: {msg} (next cooldown {cd}s)")
         _clear_stored_limit_errors()
@@ -978,7 +991,8 @@ def _rotate(
         state["suppress_wall_until"] = 0.0
         state["pending_session"] = ""
         state["pending_sessions"] = []
-        _queue_auto_resume(state, sid, targets)
+        if queue_resume:
+            _queue_auto_resume(state, sid, targets)
         _save_state(state)
         append_log(
             GUARD_LOG_FILE,
@@ -1019,6 +1033,84 @@ def _attempt_rotation(
             GUARD_LOG_FILE,
             f"rotation failed unexpectedly — wall stays queued; retrying after {cd}s cooldown",
         )
+
+
+def _periodic_hop_due(state: dict, now: float, cooldown_until: float) -> bool:
+    """True when the 20-minute periodic hop interval has elapsed cleanly.
+
+    Blocked by: a queued wall rotation, a pending auto-resume, or an active
+    cooldown. Any successful hop (wall or periodic) resets the clock via
+    `last_hop_done_at`/`last_hop`.
+    """
+    if state.get("pending_wall"):
+        return False
+    try:
+        resume_due = float(state.get("resume_due_at", 0) or 0)
+    except (TypeError, ValueError):
+        resume_due = 0.0
+    if resume_due > 0:
+        return False
+    if now < cooldown_until:
+        return False
+    try:
+        done_at = float(state.get("last_hop_done_at", 0) or 0)
+    except (TypeError, ValueError):
+        done_at = 0.0
+    try:
+        last_hop = float(state.get("last_hop", 0) or 0)
+    except (TypeError, ValueError):
+        last_hop = 0.0
+    last = max(done_at, last_hop)
+    return last <= 0 or now - last >= PERIODIC_HOP_SECONDS
+
+
+def _maybe_periodic_hop(
+    state: dict,
+    warp_bin: str | None,
+    now: float,
+    cooldown_until: float,
+) -> bool:
+    """Run the periodic 20-minute hop when due and nothing is running.
+
+    Returns True when this poll has been handled (hop ran, or failed with
+    backoff) and the caller should skip wall-rotation handling this round.
+    Blocked-by-activity stays silent — it recurs every poll while work runs.
+    A failed periodic hop backs off like a wall failure but never sets
+    pending_wall: nothing is waiting on a limit, so no phantom wall rotation
+    follows when the cooldown ends; the interval simply retries later.
+    """
+    if not _periodic_hop_due(state, now, cooldown_until):
+        return False
+    if _any_session_active():
+        return False
+    append_log(
+        GUARD_LOG_FILE,
+        "periodic hop due (20m since last hop) — nothing running, rotating",
+    )
+    try:
+        _rotate(state, warp_bin, "", [], queue_resume=False)
+    except Exception as exc:
+        append_log(GUARD_LOG_FILE, f"periodic rotation error: {exc}")
+        cd = _mark_failed_attempt(state, now)
+        state["pending_wall"] = False
+        _save_state(state)
+        append_log(
+            GUARD_LOG_FILE,
+            f"periodic hop failed — retrying after {cd}s cooldown",
+        )
+        return True
+    # _rotate failure branches back off via _mark_failed_attempt instead of
+    # raising, leaving pending_wall set. Success clears it via _next_cooldown,
+    # so a still-set flag here means the hop failed: clear it so no phantom
+    # wall rotation (or spurious continue) follows when the cooldown ends.
+    if state.get("pending_wall"):
+        state["pending_wall"] = False
+        _save_state(state)
+        append_log(
+            GUARD_LOG_FILE,
+            "periodic hop failed — retrying after cooldown",
+        )
+    return True
 
 
 def main() -> int:
@@ -1084,6 +1176,10 @@ def main() -> int:
             last_hop = float(state.get("last_hop", 0) or 0)
             if last_hop > 0:
                 cooldown_until = max(cooldown_until, last_hop + COOLDOWN_SECONDS)
+            # Periodic 20m hop: only on a wall-free poll (a real wall this
+            # round takes the normal resume path below and resets the clock).
+            if not wall and _maybe_periodic_hop(state, warp_bin, now, cooldown_until):
+                continue
             # A wall logged during cooldown stays queued until rotation is allowed.
             if not wall and state.get("pending_wall") and now >= cooldown_until:
                 wall = True

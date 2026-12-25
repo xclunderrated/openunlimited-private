@@ -538,6 +538,146 @@ class ZenGuardTests(unittest.TestCase):
 
         dispatch.assert_called_once_with(state, 1000.0)
 
+    def test_periodic_hop_due_timing_and_fallback(self) -> None:
+        state = zg._default_state()
+        state["last_hop_done_at"] = 1000.0
+        self.assertFalse(zg._periodic_hop_due(state, 2199.0, 0.0))
+        self.assertTrue(zg._periodic_hop_due(state, 2200.0, 0.0))
+        # Legacy state without last_hop_done_at falls back to last_hop.
+        state["last_hop_done_at"] = 0.0
+        state["last_hop"] = 1000
+        self.assertFalse(zg._periodic_hop_due(state, 2199.0, 0.0))
+        self.assertTrue(zg._periodic_hop_due(state, 2200.0, 0.0))
+        # No hop ever recorded: due immediately.
+        fresh = zg._default_state()
+        self.assertTrue(zg._periodic_hop_due(fresh, 1000.0, 0.0))
+
+    def test_periodic_hop_blocked_by_pending_wall_resume_or_cooldown(self) -> None:
+        state = zg._default_state()
+        state["last_hop_done_at"] = 1000.0
+        state["pending_wall"] = True
+        self.assertFalse(zg._periodic_hop_due(state, 2200.0, 0.0))
+        state["pending_wall"] = False
+        state["resume_due_at"] = 3000.0
+        self.assertFalse(zg._periodic_hop_due(state, 2200.0, 0.0))
+        state["resume_due_at"] = 0.0
+        self.assertFalse(zg._periodic_hop_due(state, 2200.0, 2500.0))
+        self.assertTrue(zg._periodic_hop_due(state, 2200.0, 2200.0))
+
+    def test_maybe_periodic_hop_skips_when_any_session_active(self) -> None:
+        state = zg._default_state()
+        state["last_hop_done_at"] = 1000.0
+        with mock.patch.object(zg, "_any_session_active", return_value=True), \
+             mock.patch.object(zg, "_rotate") as rotate, \
+             mock.patch.object(zg, "append_log") as append_log:
+            self.assertFalse(zg._maybe_periodic_hop(state, None, 2200.0, 0.0))
+        rotate.assert_not_called()
+        append_log.assert_not_called()
+
+    def test_maybe_periodic_hop_rotates_without_resume_on_success(self) -> None:
+        state = zg._default_state()
+        state["last_hop_done_at"] = 1000.0
+        with mock.patch.object(zg, "_any_session_active", return_value=False), \
+             mock.patch.object(zg, "_rotate") as rotate, \
+             mock.patch.object(zg, "append_log"):
+            self.assertTrue(zg._maybe_periodic_hop(state, None, 2200.0, 0.0))
+        rotate.assert_called_once_with(state, None, "", [], queue_resume=False)
+
+    def test_maybe_periodic_hop_failure_backs_off_without_pending_wall(self) -> None:
+        state = zg._default_state()
+        state["last_hop_done_at"] = 1000.0
+        with mock.patch.object(zg, "_any_session_active", return_value=False), \
+             mock.patch.object(zg, "_rotate", side_effect=RuntimeError("boom")), \
+             mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log"):
+            self.assertTrue(zg._maybe_periodic_hop(state, None, 2200.0, 0.0))
+        self.assertFalse(state["pending_wall"])
+        self.assertGreater(float(state.get("cooldown_until", 0) or 0), 2200.0)
+
+    def test_maybe_periodic_hop_internal_failure_clears_pending_wall(self) -> None:
+        # _rotate failure branches do not raise: they call _mark_failed_attempt
+        # (pending_wall=True). On the periodic path that flag must be cleared,
+        # or the next polls would treat it as a queued wall and force a
+        # phantom rotation + spurious "continue".
+        state = zg._default_state()
+        state["last_hop_done_at"] = 1000.0
+
+        def fake_rotate(st, warp_bin, sid="", sids=None, queue_resume=True):
+            zg._mark_failed_attempt(st, 2200.0)
+
+        with mock.patch.object(zg, "_any_session_active", return_value=False), \
+             mock.patch.object(zg, "_rotate", side_effect=fake_rotate), \
+             mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log"):
+            self.assertTrue(zg._maybe_periodic_hop(state, None, 2200.0, 0.0))
+        self.assertFalse(state["pending_wall"])
+        self.assertGreater(float(state.get("cooldown_until", 0) or 0), 2200.0)
+
+    def test_tor_rotate_queue_resume_false_queues_nothing_and_resets_clock(self) -> None:
+        proxy_chain = types.ModuleType("proxy_chain")
+        proxy_chain.get_egress_config = lambda: {"mode": "tor", "warp_scope": "isolated"}
+        tor_manager = types.ModuleType("tor_manager")
+        tor_manager.get_active_tor_target = lambda: True
+        tor_manager.rotate_tor_circuit = lambda: (True, "new circuit")
+        tor_manager.start_portable_tor = lambda: (True, "started")
+
+        state = zg._default_state()
+        with mock.patch.dict(
+            sys.modules, {"proxy_chain": proxy_chain, "tor_manager": tor_manager}
+        ), mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "_queue_auto_resume") as queue_resume, \
+             mock.patch.object(zg.time, "time", return_value=1000.0):
+            zg._rotate(state, None, "", [], queue_resume=False)
+
+        queue_resume.assert_not_called()
+        self.assertEqual(state.get("resume_sessions"), [])
+        self.assertEqual(state["resume_due_at"], 0.0)
+        self.assertEqual(state["last_hop_done_at"], 1000.0)
+        self.assertEqual(state["hops"], 1)
+
+    def test_main_periodic_hop_runs_when_no_wall(self) -> None:
+        state = zg._default_state()
+
+        class _StopLoop(BaseException):
+            pass
+
+        sleeps = 0
+
+        def fake_sleep(_seconds: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps >= 2:
+                raise _StopLoop
+
+        with mock.patch.object(zg, "ensure_dirs"), \
+             mock.patch.object(zg, "acquire_mutex", return_value=object()), \
+             mock.patch.object(zg, "find_warp_cli", return_value=None), \
+             mock.patch.object(zg, "_load_state", return_value=state), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_init_stream_incomplete_watermark"), \
+             mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "state_file_lock"), \
+             mock.patch.object(zg, "_reload_shared_fields"), \
+             mock.patch.object(zg, "_read_new_log_wall_events", return_value=[]), \
+             mock.patch.object(zg, "_process_wall_events", return_value=False), \
+             mock.patch.object(zg, "_read_new_incomplete_stream_sessions", return_value=[]), \
+             mock.patch.object(zg, "_save_state_locked"), \
+             mock.patch.object(zg, "_dispatch_due_auto_resume"), \
+             mock.patch.object(zg, "_maybe_periodic_hop", return_value=True) as periodic, \
+             mock.patch.object(zg, "_attempt_rotation") as attempt, \
+             mock.patch.object(zg.time, "sleep", side_effect=fake_sleep), \
+             mock.patch.object(zg.time, "time", return_value=1000.0), \
+             mock.patch.object(zg.time, "monotonic", return_value=0.0):
+            with self.assertRaises(_StopLoop):
+                zg.main()
+
+        periodic.assert_called_once_with(state, None, 1000.0, 0.0)
+        attempt.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
