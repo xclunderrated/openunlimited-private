@@ -871,7 +871,11 @@ def has_active_sessions() -> bool:
             return True
         for entry in active.values():
             state = entry.get("type") if isinstance(entry, dict) else entry
-            if isinstance(state, str) and state.strip().lower() in (
+            if not isinstance(state, str):
+                # Malformed entry shape: cannot prove it is inactive, so
+                # fail closed rather than risk hopping under unknown work.
+                return True
+            if state.strip().lower() in (
                 "running",
                 "busy",
                 "working",

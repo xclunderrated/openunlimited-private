@@ -638,6 +638,117 @@ class ZenGuardTests(unittest.TestCase):
         self.assertEqual(state["last_hop_done_at"], 1000.0)
         self.assertEqual(state["hops"], 1)
 
+    def test_any_session_active_wrapper_fails_closed_on_import_error(self) -> None:
+        broken = types.ModuleType("auto_resume")  # no has_active_sessions attr
+        with mock.patch.dict(sys.modules, {"auto_resume": broken}):
+            self.assertTrue(zg._any_session_active())
+        fake = types.ModuleType("auto_resume")
+        fake.has_active_sessions = lambda: False  # noqa: E731
+        with mock.patch.dict(sys.modules, {"auto_resume": fake}):
+            self.assertFalse(zg._any_session_active())
+        fake.has_active_sessions = lambda: True  # noqa: E731
+        with mock.patch.dict(sys.modules, {"auto_resume": fake}):
+            self.assertTrue(zg._any_session_active())
+
+    def test_custom_rotate_queue_resume_false_queues_nothing(self) -> None:
+        proxy_chain = types.ModuleType("proxy_chain")
+        proxy_chain.get_egress_config = lambda: {"mode": "custom", "warp_scope": "isolated"}
+        proxy_chain.rotate_custom_proxy = lambda: (True, "next node")
+
+        state = zg._default_state()
+        with mock.patch.dict(sys.modules, {"proxy_chain": proxy_chain}), \
+             mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "_queue_auto_resume") as queue_resume, \
+             mock.patch.object(zg.time, "time", return_value=1000.0):
+            zg._rotate(state, None, "", [], queue_resume=False)
+
+        queue_resume.assert_not_called()
+        self.assertEqual(state.get("resume_sessions"), [])
+        self.assertEqual(state["resume_due_at"], 0.0)
+        self.assertEqual(state["last_hop_done_at"], 1000.0)
+        self.assertEqual(state["hops"], 1)
+
+    def test_warp_rotate_queue_resume_false_queues_nothing(self) -> None:
+        proxy_chain = types.ModuleType("proxy_chain")
+        proxy_chain.get_egress_config = lambda: {"mode": "warp", "warp_scope": "isolated"}
+
+        state = zg._default_state()
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(sys.modules, {"proxy_chain": proxy_chain}), \
+             mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_maybe_auto_deep_reset"), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "_queue_auto_resume") as queue_resume, \
+             mock.patch.object(zg, "find_warp_cli", return_value="/bin/true"), \
+             mock.patch.object(zg, "warp_scope_ready", return_value=True), \
+             mock.patch.object(zg, "get_egress_v6", return_value="2a09:bac5:4841::1:1"), \
+             mock.patch.object(zg, "hop_once", return_value="2a09:bac5:4842::2:2"), \
+             mock.patch.object(zg, "keeper_pause_ctx", return_value=mock.MagicMock()), \
+             mock.patch.dict(
+                 sys.modules, {"ouc_common": sys.modules.get("ouc_common")}
+             ):
+            ouc = sys.modules.get("ouc_common")
+            lane_patch = (
+                mock.patch.object(ouc, "LANE_DIR", Path(tmp))
+                if ouc is not None
+                else mock.patch.object(zg, "_save_state")
+            )
+            with lane_patch, mock.patch.object(zg.time, "time", return_value=1000.0):
+                zg._rotate(state, "/bin/true", "", [], queue_resume=False)
+
+        queue_resume.assert_not_called()
+        self.assertEqual(state.get("resume_sessions"), [])
+        self.assertEqual(state["resume_due_at"], 0.0)
+        self.assertEqual(state["last_hop_done_at"], 1000.0)
+        self.assertEqual(state["current"], "2a09:bac5:4842::2:2")
+        self.assertEqual(state["hops"], 1)
+
+    def test_main_wall_wins_over_periodic_hop(self) -> None:
+        state = zg._default_state()
+        state["last_hop_done_at"] = 0.0  # periodic would be due if wall were absent
+
+        class _StopLoop(BaseException):
+            pass
+
+        sleeps = 0
+
+        def fake_sleep(_seconds: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps >= 2:
+                raise _StopLoop
+
+        with mock.patch.object(zg, "ensure_dirs"), \
+             mock.patch.object(zg, "acquire_mutex", return_value=object()), \
+             mock.patch.object(zg, "find_warp_cli", return_value=None), \
+             mock.patch.object(zg, "_load_state", return_value=state), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_init_stream_incomplete_watermark"), \
+             mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "state_file_lock"), \
+             mock.patch.object(zg, "_reload_shared_fields"), \
+             mock.patch.object(zg, "_read_new_log_wall_events", return_value=[]), \
+             mock.patch.object(zg, "_process_wall_events", return_value=True), \
+             mock.patch.object(zg, "_read_new_incomplete_stream_sessions", return_value=[]), \
+             mock.patch.object(zg, "_save_state_locked"), \
+             mock.patch.object(zg, "_dispatch_due_auto_resume"), \
+             mock.patch.object(zg, "_maybe_periodic_hop", return_value=True) as periodic, \
+             mock.patch.object(zg, "_attempt_rotation") as attempt, \
+             mock.patch.object(zg.time, "sleep", side_effect=fake_sleep), \
+             mock.patch.object(zg.time, "time", return_value=1000.0), \
+             mock.patch.object(zg.time, "monotonic", return_value=0.0):
+            with self.assertRaises(_StopLoop):
+                zg.main()
+
+        periodic.assert_not_called()
+        attempt.assert_called_once_with(state, None, "", [])
+
     def test_main_periodic_hop_runs_when_no_wall(self) -> None:
         state = zg._default_state()
 

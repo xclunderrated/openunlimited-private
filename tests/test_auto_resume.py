@@ -659,6 +659,27 @@ class AutoResumeTests(unittest.TestCase):
              mock.patch.object(ar, "_api_request", return_value=(200, {"data": {}}, "")):
             self.assertFalse(ar.has_active_sessions())
 
+    def test_any_active_session_fail_closed_on_malformed_entries(self) -> None:
+        service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(
+                 ar, "_api_request", return_value=(200, {"data": {"ses_x": {}}}, "")
+             ):
+            self.assertTrue(ar.has_active_sessions())
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(
+                 ar, "_api_request",
+                 return_value=(200, {"data": {"ses_x": {"type": 7}}}, ""),
+             ):
+            self.assertTrue(ar.has_active_sessions())
+        # A recognized non-active string type is still treated as inactive.
+        with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
+             mock.patch.object(
+                 ar, "_api_request",
+                 return_value=(200, {"data": {"ses_x": {"type": "idle"}}}, ""),
+             ):
+            self.assertFalse(ar.has_active_sessions())
+
     def test_any_active_session_fail_closed_on_errors(self) -> None:
         service = {"url": "http://127.0.0.1:12345", "password": "pw", "pid": 1}
         with mock.patch.object(ar, "discover_opencode_service", return_value=service), \
