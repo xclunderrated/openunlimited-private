@@ -328,6 +328,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertIn("installer/payload/*", ignore)
         self.assertIn("!installer/payload/.gitkeep", ignore)
         self.assertIn("!dist/.gitkeep", ignore)
+        self.assertIn("node_modules/", ignore)
         reqs = (ROOT / "requirements.txt").read_text(encoding="utf-8")
         self.assertIn("2.5.0", reqs)
         self.assertNotIn("2.4.2", reqs)

@@ -4,9 +4,10 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Virtual environment
+# Virtual environment and plugin runtime dependencies
 .venv/
 venv/
+node_modules/
 
 # Build artifacts
 build/
