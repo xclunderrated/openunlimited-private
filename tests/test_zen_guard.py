@@ -117,13 +117,13 @@ class ZenGuardTests(unittest.TestCase):
                 append_log.assert_called_once()
                 self.assertEqual(state["hops_since_deep_reset"], 0)
                 self.assertEqual(state["auto_deep_resets"], 1)
-                self.assertEqual(state["blacklist"], [])
+                self.assertEqual(state["blacklist"], ["2606:4700:10::"])
                 self.assertEqual(
                     (lane_dir / "edge_override.txt").read_text(encoding="utf-8").strip(),
                     "auto",
                 )
                 saved = json.loads(state_file.read_text(encoding="utf-8"))
-                self.assertEqual(saved["blacklist"], [])
+                self.assertEqual(saved["blacklist"], ["2606:4700:10::"])
                 self.assertEqual(saved["hops_since_deep_reset"], 0)
                 self.assertEqual(saved["auto_deep_resets"], 1)
 
@@ -670,6 +670,62 @@ class ZenGuardTests(unittest.TestCase):
         self.assertEqual(state["resume_due_at"], 0.0)
         self.assertEqual(state["last_hop_done_at"], 1000.0)
         self.assertEqual(state["hops"], 1)
+
+    def test_warp_rotate_records_and_never_reuses_selected_prefix(self) -> None:
+        proxy_chain = types.ModuleType("proxy_chain")
+        proxy_chain.get_egress_config = lambda: {"mode": "warp", "warp_scope": "isolated"}
+
+        state = zg._default_state()
+        old_1 = "2a09:bac1:4180:10::3b6:d"
+        selected_1 = "2a09:bac1:41a0:10::4a0:6"
+        manual_hop = "2a09:bac5:4845:2c5a::46b:28"
+        reused_from_guard = "2a09:bac1:41a0:10::46b:b"
+        fresh = "2a09:bac5:4841:2541::3b6:6b"
+        selected_prefix = zg.normalize_v6_64(selected_1)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(sys.modules, {"proxy_chain": proxy_chain}), \
+             mock.patch.object(zg, "_save_state"), \
+             mock.patch.object(zg, "append_log"), \
+             mock.patch.object(zg, "_clear_stored_limit_errors"), \
+             mock.patch.object(zg, "_maybe_auto_deep_reset"), \
+             mock.patch.object(zg, "_auto_resume_enabled", return_value=True), \
+             mock.patch.object(zg, "_queue_auto_resume"), \
+             mock.patch.object(zg, "find_warp_cli", return_value="/bin/true"), \
+             mock.patch.object(zg, "warp_scope_ready", return_value=True), \
+             mock.patch.object(zg, "get_egress_v6", side_effect=[old_1, manual_hop]), \
+             mock.patch.object(
+                 zg, "hop_once", side_effect=[selected_1, reused_from_guard, fresh]
+             ) as hop_once, \
+             mock.patch.object(zg, "keeper_pause_ctx", return_value=mock.MagicMock()), \
+             mock.patch.dict(
+                 sys.modules, {"ouc_common": sys.modules.get("ouc_common")}
+             ), \
+             mock.patch.object(zg.time, "time", return_value=1000.0):
+            ouc = sys.modules.get("ouc_common")
+            lane_patch = (
+                mock.patch.object(ouc, "LANE_DIR", Path(tmp))
+                if ouc is not None
+                else mock.patch.object(zg, "_save_state")
+            )
+            with lane_patch:
+                zg._rotate(state, "/bin/true", "", [], queue_resume=False)
+                # The freshly selected /64 must be remembered immediately, not
+                # only after it later becomes the observed old egress.
+                self.assertIn(selected_prefix, state["blacklist"])
+
+                # Simulate a manual hop changing egress behind the guard's back.
+                # A candidate in the same /64 the guard just used must be
+                # rejected and another registration attempted.
+                zg._rotate(state, "/bin/true", "", [], queue_resume=False)
+
+        self.assertEqual(hop_once.call_count, 3)
+        for call in hop_once.call_args_list:
+            self.assertEqual(call.kwargs.get("max_reg_tries"), 5)
+        self.assertEqual(state["current"], fresh)
+        self.assertEqual(state["hops"], 2)
+        self.assertIn(selected_prefix, state["blacklist"])
+        self.assertIn(zg.normalize_v6_64(fresh), state["blacklist"])
 
     def test_warp_rotate_queue_resume_false_queues_nothing(self) -> None:
         proxy_chain = types.ModuleType("proxy_chain")

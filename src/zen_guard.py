@@ -198,10 +198,12 @@ def _reload_shared_fields(state: dict) -> None:
 
 
 def _maybe_auto_deep_reset(state: dict) -> bool:
-    """Run a cache/edge/blacklist deep reset after every AUTO_DEEP_RESET_EVERY rotations.
+    """Run a cache/edge deep reset after every AUTO_DEEP_RESET_EVERY rotations.
 
     The quota-wall rotation itself has already completed, so this only performs
-    the local cleanup and state reset (no second network hop).
+    the local cleanup and edge-pin reset (no second network hop).  Never clear
+    the /64 blacklist here: doing so lets the guard rotate back onto a prefix
+    that was just rate-limited, causing immediate repeat quota walls.
     """
     count = int(state.get("hops_since_deep_reset", 0) or 0) + 1
     state["hops_since_deep_reset"] = count
@@ -223,7 +225,6 @@ def _maybe_auto_deep_reset(state: dict) -> bool:
         pass
 
     auto_count = int(state.get("auto_deep_resets", 0) or 0) + 1
-    state["blacklist"] = []
     state["hops_since_deep_reset"] = 0
     state["auto_deep_resets"] = auto_count
     try:
@@ -251,8 +252,18 @@ def _maybe_auto_deep_reset(state: dict) -> bool:
                     disk["current"] = state["current"]
             elif not disk.get("current") and state.get("current"):
                 disk["current"] = state["current"]
-            # _save_state merges blacklist entries from disk, so write the clear atomically here.
-            disk["blacklist"] = []
+            merged_blacklist: list[str] = []
+            seen_prefixes: set[str] = set()
+            for src in (disk.get("blacklist", []), state.get("blacklist", [])):
+                if not isinstance(src, list):
+                    continue
+                for item in src:
+                    prefix = normalize_v6_64(str(item))
+                    if prefix and prefix not in seen_prefixes:
+                        seen_prefixes.add(prefix)
+                        merged_blacklist.append(prefix)
+            # Preserve both GUI-owned and guard-selected /64 prefixes.
+            disk["blacklist"] = merged_blacklist[-BLACKLIST_MAX:]
             disk["hops_since_deep_reset"] = 0
             disk["auto_deep_resets"] = auto_count
             write_json_atomic(GUARD_STATE_FILE, disk)
@@ -262,7 +273,7 @@ def _maybe_auto_deep_reset(state: dict) -> bool:
     append_log(
         GUARD_LOG_FILE,
         f"auto deep reset #{auto_count} after {AUTO_DEEP_RESET_EVERY} rotations "
-        f"(caches: {', '.join(cleared) or 'clean'}; blacklist and edge pin reset)",
+        f"(caches: {', '.join(cleared) or 'clean'}; edge pin reset; blacklist preserved)",
     )
     return True
 
@@ -949,6 +960,9 @@ def _rotate(
 
     old_v6 = get_egress_v6(timeout=8.0) or (get_warp_local_v6() or "")
     append_log(GUARD_LOG_FILE, f"wall detected — rotating WARP /64 (was: {old_v6 or '?'})")
+    # Remember both the last guard-selected /64 (in case a manual hop changed
+    # egress since) and the current observed one before selecting a new prefix.
+    _blacklist_add(state, str(state.get("current") or ""))
     _blacklist_add(state, old_v6)
     _save_state(state)
 
@@ -956,7 +970,9 @@ def _rotate(
     tunnel_failed = False
     with keeper_pause_ctx("zen-guard", seconds=300):
         for attempt in range(1, MAX_HOP_TRIES + 1):
-            cand = hop_once(warp_bin)
+            # Same primitives/registration retry depth as the manual
+            # opencode-unlimited-hop (zen_hop.py) command.
+            cand = hop_once(warp_bin, max_reg_tries=5)
             if not cand:
                 # Stop immediately on a tunnel/registration failure instead of
                 # hammering WARP with repeated re-registration attempts.
@@ -977,7 +993,7 @@ def _rotate(
 
         if not new_v6 and not tunnel_failed:
             append_log(GUARD_LOG_FILE, "everything blacklisted — recycling oldest block")
-            cand = hop_once(warp_bin)
+            cand = hop_once(warp_bin, max_reg_tries=5)
             if cand:
                 new_v6 = cand
 
@@ -993,6 +1009,7 @@ def _rotate(
         state["pending_sessions"] = []
         if queue_resume:
             _queue_auto_resume(state, sid, targets)
+        _blacklist_add(state, new_v6)
         _save_state(state)
         append_log(
             GUARD_LOG_FILE,
