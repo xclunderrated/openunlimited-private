@@ -1,7 +1,7 @@
 # Windows + Linux Public Release Design
 
 Date: 2026-12-25
-Status: Proposed (awaiting approval)
+Status: Awaiting user approval
 
 ## Intent
 
@@ -17,8 +17,8 @@ The chosen approach is one public repo with the plugin bundled, fresh Windows re
 1. Keep `xclunderrated/openunlimited-private` as the single public repository and update all README/installer/docs links from the stale private `openunlimited` repo.
 2. Add a real GitHub Actions workflow that builds the Windows executable and Inno Setup installer on `windows-latest`, runs tests/smoke checks, and publishes release assets for a tagged release (`v2.5.0`).
 3. Bundle the `opencode-unlimited-plugin` source into the repo and have the Windows installer deploy/configure it automatically so the right-sidebar UI and `/unlimited-usage` work on Windows without manual file editing.
-4. Bring Windows app actions (manual hop, Deep Reset, automatic guard) onto the same no-reuse policy: used `/64` prefixes are remembered and never accepted; Deep Reset preserves the blacklist; auto-resume is 10 seconds.
-5. Ensure the packaged Windows app contains every runtime module it needs (`opencode_db.py` is currently missing from the deployed worker/shim file list) and that shared tests run on Windows CI.
+4. Bring every WARP re-registration path (Windows UI manual hop/Deep Reset, automatic guard, keeper/repair, and manual `opencode-unlimited-hop`) onto the same no-reuse policy: used `/64` prefixes are remembered and never accepted; Deep Reset preserves the blacklist; auto-resume is 10 seconds.
+5. Ensure the packaged Windows app contains every runtime module it needs (`opencode_db.py` is currently missing from the deployed worker/shim file list), resolves all OpenCode data/log/config paths correctly on Windows as well as Linux, and that shared tests run on Windows CI.
 6. Keep Linux behavior and local live Linux services/windows untouched (guard-only deployment if any shared guard code changes).
 
 ## Non-goals
@@ -49,6 +49,7 @@ The chosen approach is one public repo with the plugin bundled, fresh Windows re
 - Keep the public repo URL `https://github.com/xclunderrated/openunlimited-private`; update the README title/intro (no longer "private"), Windows installer publisher URLs, and all stale `xclunderrated/openunlimited` links.
 - Copy the plugin project (`package.json`, `tsconfig.json`, `README.md`, `src/`, `test/`, `package-lock.json`; exclude `node_modules`) into `plugin/` in the main repo. Keep its right-sidebar-only UI and current fixes.
 - Bump the release version to **2.5.0** in installer metadata, UI window title, and packaging docs; publish tag `v2.5.0`.
+- Stop tracking the stale prebuilt binaries (`OpencodeUnlimited-Multi.exe`, `installer/payload/OpencodeUnlimited-Multi.exe`, `dist/OpencodeUnlimited-Setup.exe`); ignore build outputs so CI builds fresh 2.5.0 artifacts and the repo no longer ships misleading old downloads.
 - Release assets:
   - Windows installer: `OpencodeUnlimited-Setup.exe`
   - Windows portable exe: `OpencodeUnlimited-Multi.exe`
@@ -59,7 +60,7 @@ The chosen approach is one public repo with the plugin bundled, fresh Windows re
 
 - Add `.github/workflows/windows-release.yml` (replacing the unused draft pattern in `docs/github-actions-build.yml`):
   - Triggers: push to `main`, pull request, `workflow_dispatch`, and tags `v*`.
-  - Windows job: checkout, Python 3.12 x64, run Python unit tests, run `./build.ps1 -Installer` (Inno Setup 7 resolved automatically by the existing script), smoke-test the built exe (`--lane --help` and other non-network import checks), upload artifacts.
+  - Windows job: checkout, Python 3.12 x64, run Python unit tests, run `./build.ps1 -Installer` (Inno Setup 7 resolved automatically by the existing script), smoke-test the built exe (`--lane --help` and offline import checks), run a real silent installer install with a dedicated `SKIPPREREQS` test flag that skips downloading/installing WARP, WebView2, and OpenCode, verify installed shims/plugin config, then uninstall and verify cleanup, and upload artifacts.
   - Plugin job: Node setup, `npm test`, `npm run typecheck` in `plugin/`.
   - Release job on version tags: download built artifacts, create/update GitHub Release with assets using `GITHUB_TOKEN` and `contents: write`.
 - Keep workflow output reproducible and avoid requiring repo secrets beyond built-in token.
@@ -67,7 +68,8 @@ The chosen approach is one public repo with the plugin bundled, fresh Windows re
 ### 3. Windows app/installer seamless behavior
 
 - Fix packaging completeness: add `opencode_db.py` to `avatar_ui._WORKER_FILES` and `build.ps1` hidden imports; verify every lazy import used by guard/hop/plugin count paths is bundled in frozen mode and deployed in scripts dir.
-- Windows installer continues to install WARP/WebView2/OpenCode as today; after install/repair the app:
+- Centralize OpenCode path resolution for DB, log, config, `service.json`, and lane/data dirs so Windows and Linux both probe their known locations and env overrides (`OPENCODE_DB`, `XDG_DATA_HOME`/`LOCALAPPDATA`/`USERPROFILE` equivalents). Keep Linux results unchanged and test both branches with mocked OS vars.
+- Windows installer already invokes `OpencodeUnlimited-Multi.exe --install` after install via its `RunSystemIntegration` step, so the app's `install_or_repair()` action owns the following (covering GUI Install/Repair and silent installs):
   - Deploys the bundled plugin into `%LOCALAPPDATA%\opencode-unlimited\plugin` (or equivalent stable location).
   - Idempotently adds that path to the OpenCode config (`~/.config/opencode/opencode.jsonc` / matching existing config key), preserving existing plugins and backing up the config before changes; uninstall removes only the entry/files it owns if safe.
   - Ensures `auto_resume.flag` defaults to enabled (`1`) like Linux.
@@ -76,7 +78,7 @@ The chosen approach is one public repo with the plugin bundled, fresh Windows re
 
 ### 4. Fresh-IP-only rotation on Windows
 
-- Make Windows UI `hop_now` and `deep_reset_identity` use the same fresh-only policy as `zen_guard`/`zen_hop`: retry registration when a candidate `/64` is in the blacklist, record old+new prefixes, and never accept a blacklisted prefix.
+- Add a shared fresh-only rotation helper used by every WARP re-registration path: Windows UI `hop_now`/`deep_reset_identity`, `avatar_ui.repair_warp_connection`, keeper `warp_keeper._repair_scope`, automatic guard, and manual `zen_hop`. It rejects blacklisted candidate `/64`s up to a retry cap, records old+new prefixes, and fails closed rather than accepting a reused prefix.
 - Deep Reset must not clear the `/64` blacklist; remove/disable the destructive "Clear Blacklist" path from the UI/API (or make it restore history) so no app action can cause reuse of a used IP.
 - Ensure the Windows guard is seeded from any existing guard log history and preserves blacklist across auto deep resets, matching Linux `c38b2a4`.
 
@@ -90,12 +92,12 @@ The chosen approach is one public repo with the plugin bundled, fresh Windows re
 ### 6. Tests and verification
 
 - Linux: full Python suite (≥108 tests) + plugin tests/typecheck; add regression tests for any new shared helpers (fresh-only UI hop helper, plugin path/health helpers, Windows-only branches where testable via mocks).
-- Windows CI: Python suite (with POSIX-only tests skipped cleanly on Windows), build exe/installer, smoke-run installed CLI entry points.
+- Windows CI: Python suite (with POSIX-only tests skipped cleanly on Windows), build exe/installer, smoke-run the built exe CLI entry points, and run a silent installer test with `SKIPPREREQS` verifying deployed shims/plugin config and uninstall cleanup.
 - GitHub verification: workflow green, tag `v2.5.0` release assets downloadable from public URLs, README links valid.
 - Local live verification: if guard/shared files changed, deploy guard-only with backup/hash/py_compile and confirm serve/TUI/keeper/phone-proxy PIDs and QR port 49375 remain untouched.
 
-## Open items left to implementation
+## Resolved implementation calls
 
-- Exact OpenCode Windows config path/key handling and whether bundled plugin needs any vendored runtime package to avoid requiring npm on the user's machine.
-- Exact Windows Ctrl+E relaunch mechanics (or safe feature limitation if Windows shell relaunch cannot be made reliable).
-- Whether to attach a Linux archive/install script asset alongside the Windows assets in the v2.5.0 release.
+- **Plugin runtime dependencies:** bundle/compile the plugin so the installed plugin does not depend on the dev `node_modules` directory; no npm install is required on the user's Windows machine. Keep source + tests in `plugin/` for CI.
+- **Windows Ctrl+E reload:** implement the equivalent detached hop + lane relaunch using the Windows shims, or if OS-level window closing is not reliably automatable, keep the sidebar/usage features working and perform the safe restart request path without a destructive half-action; no silent failure.
+- **Linux release asset:** attach an install/source archive alongside the Windows installer and portable exe on the `v2.5.0` release page so both versions are downloadable from one place; Linux keeps using repo `install.sh`.
